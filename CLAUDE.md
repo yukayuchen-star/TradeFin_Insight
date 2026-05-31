@@ -14,12 +14,20 @@
 
 ## 2. 当前进度（务必区分「已做」与「规划」）
 
-| 域 | 状态 |
-|---|---|
-| 应收账款 + 销售风险 | ✅ 已初步落地，但需改进（见 §4 脚本） |
-| 采购、财务、跨域联动 | ⬜ 规划中，尚未开始 |
-| 每模块 HTML 报告 | ⬜ **尚未实现，是当前重点** |
-| 结论性 CSV（供 BI） | 🟡 部分有（太多零散 CSV，无洞察结论，需调整优化），需规整为统一的结论表 |
+**M1 数据 + M2 六大分析模块均已落地**（`src/` 重构版；根目录三个旧 AR 脚本已被 05 取代，留作参考）。
+
+| 模块（PRD） | 状态 | 入口 / 产出 |
+|---|---|---|
+| 数据仿真(01) + 统一加载层 | ✅ | `python -m src.common.simulate_data`；`src/common/{sim_*,data_loader,feature_factory,report}.py` |
+| 02 销售域 | ✅ | `src.analysis.sales_analysis` → sales_*.csv + sales_report.html |
+| 03 采购域 | ✅ | `src.analysis.purchase_analysis` → purchase_*.csv + purchase_report.html |
+| 04 财务域 | ✅ | `src.analysis.finance_analysis` → finance_*.csv + finance_report.html |
+| 05 风险域 | ✅ | `src.analysis.risk_analysis`（坏账模型AUC≈0.73+SHAP替代+规则兜底） |
+| 06 跨域联动(核心) | ✅ | `src.analysis.cross_domain_analysis`（成本传导/备料/价值×风险/多跳暴露/What-if） |
+| 07 预测与预警 | ✅ | `src.analysis.forecast_alert`（趋势×季节预测+8类双层预警清单） |
+
+> 每模块均产出「自包含 HTML 报告 + 结论 CSV(utf-8-sig)」，输出到 `reports/` 与 `outputs/`。
+> 待办：跑通端到端编排脚本、按真实反馈调优、（可选）时序/DL 增强。
 
 > 现有代码是「初步分析」，预期会一起重构，不要把它当成定稿。
 
