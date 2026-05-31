@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>销售+采购+风险+财务联动深度分析系统 — 项目方案</title>
+<style>
+  :root {
+    --blue-50: #E6F1FB; --blue-600: #185FA5; --blue-800: #0C447C;
+    --green-50: #EAF3DE; --green-600: #3B6D11;
+    --amber-50: #FAEEDA; --amber-600: #854F0B;
+    --red-50: #FCEBEB; --red-600: #A32D2D;
+    --purple-50: #EEEDFE; --purple-600: #534AB7;
+    --teal-50: #E1F5EE; --teal-600: #0F6E56;
+    --coral-50: #FAECE7; --coral-600: #993C1D;
+    --gray-50: #F1EFE8; --gray-200: #B4B2A9; --gray-600: #5F5E5A; --gray-800: #444441;
+    --text: #2C2C2A; --text-sec: #5F5E5A; --border: rgba(0,0,0,0.1);
+    --bg: #ffffff; --bg-sec: #F8F7F4;
+    --radius: 10px; --radius-lg: 14px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); background: var(--bg-sec); line-height: 1.7; }
+  .page { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  
+  /* Header */
+  .hero { background: var(--blue-50); border: 0.5px solid var(--blue-600); border-radius: var(--radius-lg); padding: 36px 40px; margin-bottom: 32px; }
+  .hero h1 { font-size: 22px; font-weight: 500; color: var(--blue-800); margin-bottom: 8px; }
+  .hero p { font-size: 14px; color: var(--text-sec); }
+  .badges { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  .badge { font-size: 12px; padding: 3px 10px; border-radius: 20px; border: 0.5px solid; }
+  .badge.blue { background: var(--blue-50); color: var(--blue-600); border-color: var(--blue-600); }
+  .badge.green { background: var(--green-50); color: var(--green-600); border-color: var(--green-600); }
+  .badge.amber { background: var(--amber-50); color: var(--amber-600); border-color: var(--amber-600); }
+  .badge.red { background: var(--red-50); color: var(--red-600); border-color: var(--red-600); }
+  .badge.purple { background: var(--purple-50); color: var(--purple-600); border-color: var(--purple-600); }
+  
+  /* Sections */
+  .section { background: var(--bg); border: 0.5px solid var(--border); border-radius: var(--radius-lg); padding: 28px 32px; margin-bottom: 20px; }
+  .section-title { font-size: 16px; font-weight: 500; margin-bottom: 18px; display: flex; align-items: center; gap: 10px; }
+  .section-title .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .dot-blue { background: var(--blue-600); }
+  .dot-green { background: var(--green-600); }
+  .dot-amber { background: var(--amber-600); }
+  .dot-red { background: var(--red-600); }
+  .dot-purple { background: var(--purple-600); }
+  .dot-teal { background: var(--teal-600); }
+  .dot-coral { background: var(--coral-600); }
+  
+  /* Cards grid */
+  .card-grid { display: grid; gap: 14px; }
+  .card-grid-2 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .card-grid-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .card-grid-4 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+  .card { border-radius: var(--radius); padding: 18px 20px; border: 0.5px solid; }
+  .card h3 { font-size: 14px; font-weight: 500; margin-bottom: 8px; }
+  .card ul { font-size: 13px; color: var(--text-sec); padding-left: 16px; line-height: 1.8; }
+  .card.blue-c { background: var(--blue-50); border-color: #B5D4F4; }
+  .card.green-c { background: var(--green-50); border-color: #C0DD97; }
+  .card.amber-c { background: var(--amber-50); border-color: #FAC775; }
+  .card.red-c { background: var(--red-50); border-color: #F7C1C1; }
+  .card.purple-c { background: var(--purple-50); border-color: #CECBF6; }
+  .card.teal-c { background: var(--teal-50); border-color: #9FE1CB; }
+  .card.coral-c { background: var(--coral-50); border-color: #F5C4B3; }
+  .card.gray-c { background: var(--gray-50); border-color: var(--gray-200); }
+  
+  /* Table */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { background: var(--gray-50); font-weight: 500; padding: 10px 14px; text-align: left; border-bottom: 0.5px solid var(--border); }
+  td { padding: 10px 14px; border-bottom: 0.5px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  td code, th code { font-family: "SF Mono", Consolas, monospace; font-size: 12px; background: var(--gray-50); padding: 1px 5px; border-radius: 4px; color: var(--blue-600); }
+  
+  /* Code block */
+  pre { background: #1e1e2e; color: #cdd6f4; border-radius: var(--radius); padding: 20px; font-size: 12.5px; overflow-x: auto; line-height: 1.7; margin-top: 12px; }
+  .kw { color: #cba6f7; }
+  .fn { color: #89b4fa; }
+  .st { color: #a6e3a1; }
+  .cm { color: #6c7086; }
+  .nb { color: #fab387; }
+  .num { color: #f38ba8; }
+  
+  /* Steps */
+  .steps { counter-reset: step; }
+  .step { display: flex; gap: 16px; margin-bottom: 16px; align-items: flex-start; }
+  .step-num { counter-increment: step; width: 28px; height: 28px; border-radius: 50%; background: var(--blue-600); color: #fff; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; }
+  .step-body h4 { font-size: 14px; font-weight: 500; margin-bottom: 4px; }
+  .step-body p { font-size: 13px; color: var(--text-sec); }
+  
+  /* Phase timeline */
+  .timeline { display: flex; gap: 0; margin-top: 16px; overflow-x: auto; }
+  .phase { flex: 1; min-width: 140px; background: var(--bg-sec); border: 0.5px solid var(--border); padding: 14px 16px; position: relative; }
+  .phase:not(:first-child)::before { content: '→'; position: absolute; left: -12px; top: 50%; transform: translateY(-50%); color: var(--gray-200); font-size: 16px; }
+  .phase h4 { font-size: 12px; font-weight: 500; color: var(--blue-600); margin-bottom: 6px; }
+  .phase ul { font-size: 12px; color: var(--text-sec); padding-left: 14px; line-height: 1.7; }
+  .phase:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .phase:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+  
+  /* Alert box */
+  .alert { border-radius: var(--radius); padding: 14px 18px; font-size: 13px; margin-top: 12px; border: 0.5px solid; }
+  .alert.info { background: var(--blue-50); border-color: #B5D4F4; color: var(--blue-800); }
+  .alert.warn { background: var(--amber-50); border-color: #FAC775; color: var(--amber-600); }
+  .alert strong { font-weight: 500; }
+  
+  /* Divider */
+  hr { border: none; border-top: 0.5px solid var(--border); margin: 24px 0; }
+  
+  /* Sub heading */
+  h2.sub { font-size: 15px; font-weight: 500; color: var(--text); margin: 20px 0 12px; }
+  h3.sub2 { font-size: 13px; font-weight: 500; color: var(--text-sec); margin: 14px 0 8px; text-transform: uppercase; letter-spacing: 0.05em; }
+  p.body { font-size: 14px; line-height: 1.8; color: var(--text-sec); margin-bottom: 14px; }
+  
+  /* Feature row */
+  .feat-row { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
+  .feat-icon { width: 20px; height: 20px; border-radius: 4px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; margin-top: 1px; }
+  .feat-text { font-size: 13px; color: var(--text-sec); }
+  
+  @media(max-width:640px) {
+    .page { padding: 20px 16px 60px; }
+    .hero { padding: 24px 20px; }
+    .section { padding: 20px 18px; }
+    .card-grid-4 { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- Hero -->
+<div class="hero">
+  <h1>销售 + 采购 + 风险 + 财务联动深度数据分析系统</h1>
+  <p>企业级多维交叉联动分析平台 · 基于特征工程 + 时序模型 + ML/DL 的洞察、预测与预警决策系统</p>
+  <div class="badges">
+    <span class="badge blue">Python 3.10+</span>
+    <span class="badge green">scikit-learn / LightGBM / XGBoost</span>
+    <span class="badge purple">LSTM / Transformer / Prophet</span>
+    <span class="badge amber">Streamlit / Plotly / FastAPI</span>
+    <span class="badge red">Isolation Forest / Autoencoder</span>
+  </div>
+</div>
+
+<!-- 1. 项目目标 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-blue"></span>一、项目目标与核心价值</div>
+  <p class="body">构建一套以"联动"为核心的企业数据分析系统，打通销售、采购、财务、风险四大业务域的数据孤岛，通过多维交叉特征工程、时间序列模型及 ML/DL 算法，实现三大核心能力：</p>
+  <div class="card-grid card-grid-3">
+    <div class="card blue-c">
+      <h3>洞察分析</h3>
+      <ul>
+        <li>业务驱动因素识别</li>
+        <li>客户/供应商画像</li>
+        <li>毛利结构归因分析</li>
+        <li>周转率与资金效率</li>
+        <li>季节性与趋势分解</li>
+      </ul>
+    </div>
+    <div class="card amber-c">
+      <h3>预测支持</h3>
+      <ul>
+        <li>销售量 / 销售额预测</li>
+        <li>采购需求预测</li>
+        <li>应收回款周期预测</li>
+        <li>现金流预测</li>
+        <li>客户生命周期价值</li>
+      </ul>
+    </div>
+    <div class="card red-c">
+      <h3>预警防控</h3>
+      <ul>
+        <li>客户逾期 / 坏账预警</li>
+        <li>供应商履约风险预警</li>
+        <li>集中度超标预警</li>
+        <li>价格异常检测</li>
+        <li>现金流危机预警</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 2. 项目结构 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-green"></span>二、项目目录结构</div>
+  <pre><span class="cm"># 推荐项目目录结构</span>
+biz_analytics/
+├── <span class="fn">data/</span>
+│   ├── raw/                     <span class="cm"># 原始数据（ERP导出、数据库dump等）</span>
+│   ├── processed/               <span class="cm"># 清洗后的结构化数据</span>
+│   └── features/                <span class="cm"># 特征工程输出</span>
+├── <span class="fn">src/</span>
+│   ├── ingestion/               <span class="cm"># 数据接入层</span>
+│   │   ├── erp_connector.py     <span class="cm"># ERP/SAP/用友数据接入</span>
+│   │   ├── db_connector.py      <span class="cm"># MySQL/PostgreSQL连接</span>
+│   │   └── excel_loader.py      <span class="cm"># Excel/CSV批量加载</span>
+│   ├── processing/              <span class="cm"># 数据处理层</span>
+│   │   ├── sales_processor.py</span>
+│   │   ├── purchase_processor.py</span>
+│   │   ├── finance_processor.py</span>
+│   │   └── risk_processor.py</span>
+│   ├── features/                <span class="cm"># 特征工程</span>
+│   │   ├── sales_features.py</span>
+│   │   ├── purchase_features.py</span>
+│   │   ├── cross_features.py    <span class="cm"># 四维联动交叉特征（核心）</span>
+│   │   └── feature_store.py     <span class="cm"># 特征注册与复用</span>
+│   ├── models/                  <span class="cm"># 模型层</span>
+│   │   ├── timeseries/          <span class="cm"># 时序模型</span>
+│   │   │   ├── prophet_model.py</span>
+│   │   │   ├── lstm_model.py</span>
+│   │   │   └── transformer_model.py</span>
+│   │   ├── classification/      <span class="cm"># 分类预测模型</span>
+│   │   │   ├── credit_risk.py   <span class="cm"># 客户信用评分</span>
+│   │   │   └── overdue_pred.py  <span class="cm"># 逾期预测</span>
+│   │   ├── anomaly/             <span class="cm"># 异常检测</span>
+│   │   │   ├── isolation_forest.py</span>
+│   │   │   └── autoencoder.py</span>
+│   │   └── clustering/          <span class="cm"># 聚类分群</span>
+│   │       ├── customer_segment.py</span>
+│   │       └── supplier_cluster.py</span>
+│   ├── alerts/                  <span class="cm"># 预警引擎</span>
+│   │   ├── rule_engine.py       <span class="cm"># 规则预警（阈值）</span>
+│   │   └── ml_alert.py          <span class="cm"># 模型预警（概率阈值）</span>
+│   └── api/                     <span class="cm"># 服务接口</span>
+│       └── main.py              <span class="cm"># FastAPI服务</span>
+├── <span class="fn">notebooks/</span>                   <span class="cm"># 探索性分析 Jupyter Notebooks</span>
+│   ├── 01_eda_sales.ipynb</span>
+│   ├── 02_eda_purchase.ipynb</span>
+│   ├── 03_cross_analysis.ipynb</span>
+│   └── 04_model_experiments.ipynb</span>
+├── <span class="fn">dashboard/</span>                   <span class="cm"># 可视化看板</span>
+│   └── app.py                   <span class="cm"># Streamlit主应用</span>
+├── <span class="fn">tests/</span>
+├── requirements.txt</span>
+└── config.yaml                  <span class="cm"># 配置文件（阈值/参数/数据源）</span></pre>
+</div>
+
+<!-- 3. 数据模块 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-blue"></span>三、数据域设计 — 四大核心数据集</div>
+  <table>
+    <thead>
+      <tr><th>数据域</th><th>核心字段</th><th>关键 KPI</th><th>联动维度</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>销售域</strong></td>
+        <td>订单ID、客户ID、SKU、数量、单价、下单日期、交货日期、发票日期、回款日期、销售员、区域</td>
+        <td>销售额、回款率、账期天数 (DSO)、退货率</td>
+        <td>↔ 采购（订单触发）↔ 财务（应收）↔ 风险（信用）</td>
+      </tr>
+      <tr>
+        <td><strong>采购域</strong></td>
+        <td>采购单ID、供应商ID、物料、数量、含税单价、下单日期、到货日期、付款日期、质检结果</td>
+        <td>采购成本、账期天数 (DPO)、交货准时率、质量合格率</td>
+        <td>↔ 销售（备货联动）↔ 财务（应付）↔ 风险（供应商）</td>
+      </tr>
+      <tr>
+        <td><strong>财务域</strong></td>
+        <td>期间、科目、借贷方金额、部门、项目、应收余额、应付余额、现金余额、存货、毛利</td>
+        <td>毛利率、净利率、现金周期 (CCC)、流动比率</td>
+        <td>↔ 销售（收入确认）↔ 采购（成本核算）↔ 风险（坏账计提）</td>
+      </tr>
+      <tr>
+        <td><strong>风险域</strong></td>
+        <td>主体ID、类型（客户/供应商）、信用评级、逾期次数、逾期金额、历史坏账、集中度比例、合规记录</td>
+        <td>逾期率、坏账率、集中度指数、供应商 HHI</td>
+        <td>↔ 销售（客户授信）↔ 采购（供应商筛选）↔ 财务（拨备率）</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- 4. 特征工程 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-purple"></span>四、特征工程设计（核心竞争力）</div>
+  <p class="body">特征工程是本系统的核心，分为单域特征与跨域联动特征两大类。跨域交叉特征是区别于传统分析的关键所在。</p>
+  
+  <h2 class="sub">4.1 单域特征</h2>
+  <div class="card-grid card-grid-2">
+    <div class="card blue-c">
+      <h3>销售特征</h3>
+      <ul>
+        <li>滚动销售额（7/30/90天）</li>
+        <li>同比/环比增长率</li>
+        <li>客户购买频率（RFM: Recency/Frequency/Monetary）</li>
+        <li>DSO（应收账款天数）</li>
+        <li>退货率、折扣率</li>
+        <li>客户集中度（HHI指数）</li>
+        <li>订单季节性分解（趋势/季节/残差）</li>
+      </ul>
+    </div>
+    <div class="card green-c">
+      <h3>采购特征</h3>
+      <ul>
+        <li>采购金额滚动统计</li>
+        <li>DPO（应付账款天数）</li>
+        <li>供应商交货准时率（7/30/90天均值）</li>
+        <li>价格波动率（标准差）</li>
+        <li>物料缺货率</li>
+        <li>供应商集中度（Top5占比）</li>
+        <li>质量合格率趋势</li>
+      </ul>
+    </div>
+    <div class="card amber-c">
+      <h3>财务特征</h3>
+      <ul>
+        <li>现金周期 CCC = DSO + DIO - DPO</li>
+        <li>毛利率/净利率趋势</li>
+        <li>流动比率、速动比率</li>
+        <li>应收/应付账龄分布</li>
+        <li>期间费用率变化</li>
+        <li>坏账计提覆盖率</li>
+      </ul>
+    </div>
+    <div class="card red-c">
+      <h3>风险特征</h3>
+      <ul>
+        <li>逾期次数（历史12/24个月）</li>
+        <li>逾期金额占信用额度比</li>
+        <li>信用评分（内部评级）</li>
+        <li>行业景气度指数（外部）</li>
+        <li>主体关联企业风险传导</li>
+        <li>黑名单/司法风险标记</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="sub">4.2 核心联动交叉特征（创新点）</h2>
+  <pre><span class="kw">import</span> pandas <span class="kw">as</span> pd
+<span class="kw">import</span> numpy <span class="kw">as</span> np
+
+<span class="kw">def</span> <span class="fn">build_cross_features</span>(sales_df, purchase_df, finance_df):
+    <span class="st">"""四维联动交叉特征构建"""</span>
+
+    <span class="cm"># --- 1. 采购-销售联动：采购覆盖率 & 库存压力 ---</span>
+    cross = sales_df.groupby([<span class="st">"ym"</span>, <span class="st">"sku"</span>]).agg(
+        sales_qty=(<span class="st">"quantity"</span>, <span class="st">"sum"</span>),
+        sales_revenue=(<span class="st">"amount"</span>, <span class="st">"sum"</span>)
+    ).reset_index()
+    purch = purchase_df.groupby([<span class="st">"ym"</span>, <span class="st">"sku"</span>]).agg(
+        purch_qty=(<span class="st">"quantity"</span>, <span class="st">"sum"</span>),
+        purch_cost=(<span class="st">"amount"</span>, <span class="st">"sum"</span>)
+    ).reset_index()
+    cross = cross.merge(purch, on=[<span class="st">"ym"</span>, <span class="st">"sku"</span>], how=<span class="st">"outer"</span>)
+    <span class="cm"># 采购覆盖率：当月采购量 / 当月销售量（>1说明备货足，<0.8需警惕）</span>
+    cross[<span class="st">"purchase_coverage_ratio"</span>] = cross[<span class="st">"purch_qty"</span>] / (cross[<span class="st">"sales_qty"</span>] + <span class="num">1e-9</span>)
+    <span class="cm"># 毛利联动：销售收入 - 采购成本</span>
+    cross[<span class="st">"gross_profit"</span>] = cross[<span class="st">"sales_revenue"</span>] - cross[<span class="st">"purch_cost"</span>]
+    cross[<span class="st">"gross_margin"</span>] = cross[<span class="st">"gross_profit"</span>] / (cross[<span class="st">"sales_revenue"</span>] + <span class="num">1e-9</span>)
+
+    <span class="cm"># --- 2. 应收-应付联动：现金周期 & 净头寸 ---</span>
+    fin = finance_df.copy()
+    <span class="cm"># 应收余额 - 应付余额 = 净营运资金头寸</span>
+    fin[<span class="st">"ar_ap_net"</span>] = fin[<span class="st">"accounts_receivable"</span>] - fin[<span class="st">"accounts_payable"</span>]
+    <span class="cm"># 现金周期（天）= DSO + DIO - DPO</span>
+    fin[<span class="st">"cash_conversion_cycle"</span>] = fin[<span class="st">"dso"</span>] + fin[<span class="st">"dio"</span>] - fin[<span class="st">"dpo"</span>]
+    <span class="cm"># 环比变化率（异常检测用）</span>
+    fin[<span class="st">"ccc_mom_change"</span>] = fin[<span class="st">"cash_conversion_cycle"</span>].pct_change()
+
+    <span class="cm"># --- 3. 客户级联动特征：回款行为 × 信用风险 ---</span>
+    <span class="cm"># 客户维度：合并销售 + 回款 + 风险评级</span>
+    cust_feat = sales_df.groupby(<span class="st">"customer_id"</span>).agg(
+        total_revenue=(<span class="st">"amount"</span>, <span class="st">"sum"</span>),
+        avg_dso=(<span class="st">"dso"</span>, <span class="st">"mean"</span>),
+        overdue_count=(<span class="st">"is_overdue"</span>, <span class="st">"sum"</span>),
+        order_count=(<span class="st">"order_id"</span>, <span class="st">"count"</span>)
+    ).reset_index()
+    <span class="cm"># 逾期率 = 逾期次数 / 总订单数</span>
+    cust_feat[<span class="st">"overdue_rate"</span>] = cust_feat[<span class="st">"overdue_count"</span>] / cust_feat[<span class="st">"order_count"</span>]
+    <span class="cm"># RFM分数（Recency/Frequency/Monetary）</span>
+    cust_feat[<span class="st">"rfm_score"</span>] = (
+        cust_feat[<span class="st">"total_revenue"</span>].rank(pct=<span class="nb">True</span>) * <span class="num">0.4</span> +
+        cust_feat[<span class="st">"order_count"</span>].rank(pct=<span class="nb">True</span>) * <span class="num">0.3</span> +
+        (1 - cust_feat[<span class="st">"overdue_rate"</span>]) * <span class="num">0.3</span>
+    )
+
+    <span class="kw">return</span> cross, fin, cust_feat</pre>
+</div>
+
+<!-- 5. 模型方案 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-teal"></span>五、模型方案详解</div>
+  
+  <h2 class="sub">5.1 时间序列预测模块</h2>
+  <div class="card-grid card-grid-3">
+    <div class="card teal-c">
+      <h3>Prophet（业务友好）</h3>
+      <ul>
+        <li>适用：销售额月度预测</li>
+        <li>优势：自动处理节假日、趋势断点</li>
+        <li>输出：置信区间 + 趋势分解</li>
+        <li>参数：changepoint_prior_scale</li>
+      </ul>
+    </div>
+    <div class="card teal-c">
+      <h3>LSTM（序列记忆）</h3>
+      <ul>
+        <li>适用：多变量回款周期预测</li>
+        <li>输入：销售/采购/财务 window=30</li>
+        <li>优势：捕捉长期时序依赖</li>
+        <li>框架：PyTorch / TensorFlow</li>
+      </ul>
+    </div>
+    <div class="card teal-c">
+      <h3>Temporal Fusion Transformer</h3>
+      <ul>
+        <li>适用：多步骤现金流预测</li>
+        <li>优势：多变量 + 解释性强</li>
+        <li>输出：分位数预测（P10/P50/P90）</li>
+        <li>库：pytorch-forecasting</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="sub">5.2 分类与评分模型</h2>
+  <pre><span class="kw">from</span> lightgbm <span class="kw">import</span> LGBMClassifier
+<span class="kw">from</span> sklearn.pipeline <span class="kw">import</span> Pipeline
+<span class="kw">from</span> sklearn.preprocessing <span class="kw">import</span> StandardScaler
+<span class="kw">from</span> sklearn.model_selection <span class="kw">import</span> StratifiedKFold, cross_val_score
+<span class="kw">import</span> shap
+
+<span class="kw">def</span> <span class="fn">build_credit_risk_model</span>(feature_df):
+    <span class="st">"""客户信用风险评分模型（LightGBM + SHAP解释）"""</span>
+    
+    features = [
+        <span class="st">"overdue_rate"</span>, <span class="st">"avg_dso"</span>, <span class="st">"rfm_score"</span>,
+        <span class="st">"total_revenue"</span>, <span class="st">"order_count"</span>,
+        <span class="st">"ar_ap_net"</span>, <span class="st">"gross_margin"</span>,
+        <span class="st">"credit_rating_score"</span>, <span class="st">"overdue_amount_ratio"</span>,
+        <span class="st">"industry_risk_index"</span>,        <span class="cm"># 外部特征：行业景气度</span>
+        <span class="st">"customer_concentration_ratio"</span>  <span class="cm"># 客户集中度</span>
+    ]
+    
+    X = feature_df[features]
+    y = feature_df[<span class="st">"is_bad_debt"</span>]  <span class="cm"># 标签：12个月内是否发生坏账</span>
+    
+    model = LGBMClassifier(
+        n_estimators=<span class="num">500</span>,
+        learning_rate=<span class="num">0.03</span>,
+        max_depth=<span class="num">6</span>,
+        class_weight=<span class="st">"balanced"</span>,  <span class="cm"># 坏账样本不平衡处理</span>
+        random_state=<span class="num">42</span>
+    )
+    
+    <span class="cm"># 5折交叉验证 + AUC评估</span>
+    cv = StratifiedKFold(n_splits=<span class="num">5</span>, shuffle=<span class="nb">True</span>, random_state=<span class="num">42</span>)
+    auc_scores = cross_val_score(model, X, y, cv=cv, scoring=<span class="st">"roc_auc"</span>)
+    
+    model.fit(X, y)
+    
+    <span class="cm"># SHAP可解释性分析 — 提供"为什么这个客户高风险"的解释</span>
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X)
+    
+    <span class="kw">return</span> model, shap_values, auc_scores</pre>
+
+  <h2 class="sub">5.3 异常检测模型</h2>
+  <pre><span class="kw">from</span> sklearn.ensemble <span class="kw">import</span> IsolationForest
+<span class="kw">from</span> sklearn.preprocessing <span class="kw">import</span> MinMaxScaler
+<span class="kw">import</span> tensorflow <span class="kw">as</span> tf
+
+<span class="kw">def</span> <span class="fn">build_price_anomaly_detector</span>(price_series_df):
+    <span class="st">"""采购价格异常检测：Isolation Forest"""</span>
+    features = [<span class="st">"unit_price"</span>, <span class="st">"price_mom_change"</span>, <span class="st">"quantity"</span>, 
+                <span class="st">"supplier_concentration"</span>, <span class="st">"market_price_deviation"</span>]
+    
+    iso = IsolationForest(
+        n_estimators=<span class="num">200</span>,
+        contamination=<span class="num">0.05</span>,  <span class="cm"># 预设5%为异常</span>
+        random_state=<span class="num">42</span>
+    )
+    price_series_df[<span class="st">"anomaly_score"</span>] = iso.fit_predict(price_series_df[features])
+    price_series_df[<span class="st">"anomaly_prob"</span>] = -iso.score_samples(price_series_df[features])
+    <span class="kw">return</span> price_series_df
+
+<span class="kw">def</span> <span class="fn">build_transaction_autoencoder</span>(X_train):
+    <span class="st">"""Autoencoder：多维交易模式异常检测"""</span>
+    input_dim = X_train.shape[<span class="num">1</span>]
+    
+    <span class="cm"># 编码器：压缩到8维潜在空间</span>
+    encoder = tf.keras.Sequential([
+        tf.keras.layers.Dense(<span class="num">64</span>, activation=<span class="st">"relu"</span>),
+        tf.keras.layers.Dense(<span class="num">32</span>, activation=<span class="st">"relu"</span>),
+        tf.keras.layers.Dense(<span class="num">8</span>, activation=<span class="st">"relu"</span>)
+    ])
+    <span class="cm"># 解码器：重建原始维度</span>
+    decoder = tf.keras.Sequential([
+        tf.keras.layers.Dense(<span class="num">32</span>, activation=<span class="st">"relu"</span>),
+        tf.keras.layers.Dense(<span class="num">64</span>, activation=<span class="st">"relu"</span>),
+        tf.keras.layers.Dense(input_dim, activation=<span class="st">"sigmoid"</span>)
+    ])
+    
+    autoencoder = tf.keras.Model(
+        inputs=encoder.input,
+        outputs=decoder(encoder.output)
+    )
+    autoencoder.compile(optimizer=<span class="st">"adam"</span>, loss=<span class="st">"mse"</span>)
+    <span class="cm"># 重建误差越大 → 越异常</span>
+    <span class="kw">return</span> autoencoder</pre>
+
+  <h2 class="sub">5.4 客户/供应商聚类分群</h2>
+  <pre><span class="kw">from</span> sklearn.cluster <span class="kw">import</span> KMeans
+<span class="kw">from</span> sklearn.preprocessing <span class="kw">import</span> StandardScaler
+<span class="kw">import</span> plotly.express <span class="kw">as</span> px
+
+<span class="kw">def</span> <span class="fn">customer_rfm_clustering</span>(cust_features, n_clusters=<span class="num">5</span>):
+    <span class="st">"""客户RFM聚类分群（输出营销/风控分层建议）"""</span>
+    rfm_features = [<span class="st">"recency_days"</span>, <span class="st">"order_frequency"</span>, <span class="st">"total_revenue"</span>, 
+                    <span class="st">"overdue_rate"</span>, <span class="st">"avg_dso"</span>]
+    
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(cust_features[rfm_features])
+    
+    kmeans = KMeans(n_clusters=n_clusters, random_state=<span class="num">42</span>, n_init=<span class="num">10</span>)
+    cust_features[<span class="st">"segment"</span>] = kmeans.fit_predict(X_scaled)
+    
+    <span class="cm"># 分群标签（按均值人工命名）</span>
+    segment_labels = {
+        <span class="num">0</span>: <span class="st">"高价值优质"</span>,   <span class="cm"># 高收入、低逾期、高频</span>
+        <span class="num">1</span>: <span class="st">"高价值高风险"</span>,  <span class="cm"># 高收入、高逾期 → 重点管控</span>
+        <span class="num">2</span>: <span class="st">"成长型"</span>,        <span class="cm"># 频率上升、金额中等</span>
+        <span class="num">3</span>: <span class="st">"低频低值"</span>,      <span class="cm"># 偶发性小客户</span>
+        <span class="num">4</span>: <span class="st">"沉默流失"</span>       <span class="cm"># 近期无订单 → 流失预警</span>
+    }
+    cust_features[<span class="st">"segment_name"</span>] = cust_features[<span class="st">"segment"</span>].map(segment_labels)
+    <span class="kw">return</span> cust_features</pre>
+</div>
+
+<!-- 6. 预警引擎 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-red"></span>六、预警引擎设计</div>
+  <p class="body">预警分为两层：规则预警（快速响应，基于阈值配置）+ 模型预警（前瞻性，基于概率预测），两者互补形成完整的预警体系。</p>
+  
+  <table>
+    <thead>
+      <tr><th>预警类型</th><th>触发条件</th><th>预警级别</th><th>建议动作</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>客户逾期预警</strong></td>
+        <td>DSO > 60天 或 逾期率 > 15%</td>
+        <td>🔴 红色</td>
+        <td>暂停发货、启动催收、降低授信额度</td>
+      </tr>
+      <tr>
+        <td><strong>现金流危机预警</strong></td>
+        <td>CCC趋势连续3个月上升 > 20%</td>
+        <td>🔴 红色</td>
+        <td>加速回款、延缓付款、评估融资需求</td>
+      </tr>
+      <tr>
+        <td><strong>供应商履约预警</strong></td>
+        <td>准时率 < 80% 或 质量合格率 < 85%</td>
+        <td>🟡 黄色</td>
+        <td>启动备选供应商评估、加强质量管控</td>
+      </tr>
+      <tr>
+        <td><strong>集中度超标预警</strong></td>
+        <td>单一客户占比 > 30% 或 单一供应商 > 40%</td>
+        <td>🟡 黄色</td>
+        <td>制定分散化策略、开发备选资源</td>
+      </tr>
+      <tr>
+        <td><strong>采购价格异常</strong></td>
+        <td>异常分数 > 0.8 或 单价偏离均值 > 3σ</td>
+        <td>🟡 黄色</td>
+        <td>人工复核采购合理性、比价询价</td>
+      </tr>
+      <tr>
+        <td><strong>毛利率压缩预警</strong></td>
+        <td>毛利率环比下降 > 5个百分点</td>
+        <td>🟢 绿色</td>
+        <td>分析成本结构、评估价格调整可行性</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <pre style="margin-top:16px"><span class="kw">class</span> <span class="fn">AlertEngine</span>:
+    <span class="kw">def</span> <span class="fn">__init__</span>(<span class="nb">self</span>, config_path=<span class="st">"config.yaml"</span>):
+        <span class="nb">self</span>.thresholds = <span class="fn">load_config</span>(config_path)[<span class="st">"alert_thresholds"</span>]
+    
+    <span class="kw">def</span> <span class="fn">check_all</span>(<span class="nb">self</span>, metrics: dict) -> list[dict]:
+        alerts = []
+        
+        <span class="cm"># 规则预警：DSO过长</span>
+        <span class="kw">if</span> metrics.get(<span class="st">"avg_dso"</span>, <span class="num">0</span>) > <span class="nb">self</span>.thresholds[<span class="st">"dso_red"</span>]:
+            alerts.append({<span class="st">"type"</span>: <span class="st">"customer_overdue"</span>, <span class="st">"level"</span>: <span class="st">"RED"</span>,
+                           <span class="st">"value"</span>: metrics[<span class="st">"avg_dso"</span>], <span class="st">"action"</span>: <span class="st">"暂停发货"</span>})
+        
+        <span class="cm"># 模型预警：坏账概率 > 60%</span>
+        <span class="kw">if</span> metrics.get(<span class="st">"bad_debt_prob"</span>, <span class="num">0</span>) > <span class="num">0.6</span>:
+            alerts.append({<span class="st">"type"</span>: <span class="st">"bad_debt_risk"</span>, <span class="st">"level"</span>: <span class="st">"RED"</span>,
+                           <span class="st">"prob"</span>: metrics[<span class="st">"bad_debt_prob"</span>],
+                           <span class="st">"action"</span>: <span class="st">"启动信用审查流程"</span>})
+        
+        <span class="cm"># CCC趋势预警</span>
+        <span class="kw">if</span> metrics.get(<span class="st">"ccc_trend_change"</span>, <span class="num">0</span>) > <span class="num">0.2</span>:
+            alerts.append({<span class="st">"type"</span>: <span class="st">"cash_flow_warning"</span>, <span class="st">"level"</span>: <span class="st">"RED"</span>,
+                           <span class="st">"action"</span>: <span class="st">"评估融资需求"</span>})
+        
+        <span class="kw">return</span> alerts</pre>
+</div>
+
+<!-- 7. 可视化看板 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-amber"></span>七、Streamlit 交互看板方案</div>
+  <div class="card-grid card-grid-2">
+    <div class="card amber-c">
+      <h3>页面1：四维联动总览</h3>
+      <ul>
+        <li>实时 KPI 指标卡（销售额/采购成本/毛利率/CCC）</li>
+        <li>月度销售 vs 采购趋势对比图</li>
+        <li>应收/应付账龄热力图</li>
+        <li>预警信号灯（红/黄/绿）</li>
+      </ul>
+    </div>
+    <div class="card amber-c">
+      <h3>页面2：客户风险分析</h3>
+      <ul>
+        <li>客户聚类散点图（RFM 三维）</li>
+        <li>逾期预测概率排行榜（Top 20）</li>
+        <li>SHAP 特征重要性瀑布图</li>
+        <li>客户账龄结构图</li>
+      </ul>
+    </div>
+    <div class="card amber-c">
+      <h3>页面3：供应商管理</h3>
+      <ul>
+        <li>供应商健康度评分雷达图</li>
+        <li>交货准时率趋势 + 预警</li>
+        <li>价格异常事件时间轴</li>
+        <li>集中度分析（HHI指数）</li>
+      </ul>
+    </div>
+    <div class="card amber-c">
+      <h3>页面4：预测模型输出</h3>
+      <ul>
+        <li>未来3/6个月销售预测（Prophet分解图）</li>
+        <li>现金流预测（P10/P50/P90置信带）</li>
+        <li>回款周期预测（LSTM输出）</li>
+        <li>采购计划优化建议</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 8. 技术栈 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-gray" style="background:var(--gray-600)"></span>八、技术栈选型</div>
+  <table>
+    <thead><tr><th>层级</th><th>工具 / 库</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td>数据处理</td><td><code>pandas</code>, <code>polars</code>, <code>sqlalchemy</code></td><td>数据清洗、ETL、数据库连接</td></tr>
+      <tr><td>特征工程</td><td><code>featuretools</code>, <code>tsfresh</code>, <code>ta-lib</code></td><td>自动化特征生成、时序特征提取</td></tr>
+      <tr><td>时序模型</td><td><code>prophet</code>, <code>statsmodels</code>, <code>pytorch-forecasting</code></td><td>销售预测、现金流预测</td></tr>
+      <tr><td>ML分类</td><td><code>lightgbm</code>, <code>xgboost</code>, <code>scikit-learn</code></td><td>信用评分、逾期预测</td></tr>
+      <tr><td>深度学习</td><td><code>pytorch</code>, <code>tensorflow/keras</code></td><td>LSTM序列预测、Autoencoder异常检测</td></tr>
+      <tr><td>异常检测</td><td><code>sklearn.IsolationForest</code>, <code>pyod</code></td><td>价格异常、交易异常</td></tr>
+      <tr><td>聚类</td><td><code>sklearn.KMeans</code>, <code>hdbscan</code></td><td>客户分群、供应商聚类</td></tr>
+      <tr><td>可解释性</td><td><code>shap</code>, <code>lime</code></td><td>模型特征解释、决策理由输出</td></tr>
+      <tr><td>可视化</td><td><code>plotly</code>, <code>streamlit</code>, <code>matplotlib</code></td><td>交互看板、报告图表</td></tr>
+      <tr><td>服务化</td><td><code>fastapi</code>, <code>uvicorn</code>, <code>celery</code></td><td>模型API服务、定时任务</td></tr>
+      <tr><td>调度</td><td><code>apscheduler</code>, <code>airflow</code></td><td>日/周数据更新、定时预警</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- 9. 开发路线图 -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-coral"></span>九、开发路线图（4阶段）</div>
+  <div class="timeline">
+    <div class="phase">
+      <h4>阶段一（第1-2周）</h4>
+      <ul>
+        <li>数据接入层搭建</li>
+        <li>数据清洗标准化</li>
+        <li>EDA探索性分析</li>
+        <li>数据质量评估</li>
+      </ul>
+    </div>
+    <div class="phase">
+      <h4>阶段二（第3-4周）</h4>
+      <ul>
+        <li>单域特征工程</li>
+        <li>联动交叉特征</li>
+        <li>特征重要性分析</li>
+        <li>特征存储建立</li>
+      </ul>
+    </div>
+    <div class="phase">
+      <h4>阶段三（第5-7周）</h4>
+      <ul>
+        <li>时序预测模型</li>
+        <li>信用评分模型</li>
+        <li>异常检测模型</li>
+        <li>客户聚类模型</li>
+      </ul>
+    </div>
+    <div class="phase">
+      <h4>阶段四（第8-9周）</h4>
+      <ul>
+        <li>预警引擎开发</li>
+        <li>Streamlit看板</li>
+        <li>FastAPI服务化</li>
+        <li>定时任务调度</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="alert info" style="margin-top:16px">
+    <strong>建议起步策略：</strong> 从现有 Excel 数据开始，第1阶段先用模拟数据打通全流程，确保代码框架可跑，再逐步接入真实ERP数据。核心模型优先上 LightGBM（快速出结果），LSTM/Transformer 作为进阶迭代。
+  </div>
+</div>
+
+<!-- 10. requirements -->
+<div class="section">
+  <div class="section-title"><span class="dot dot-green"></span>十、依赖包清单（requirements.txt）</div>
+  <pre><span class="cm"># 数据处理</span>
+pandas>=2.0
+numpy>=1.26
+polars>=0.19
+sqlalchemy>=2.0
+openpyxl>=3.1
+
+<span class="cm"># 特征工程</span>
+featuretools>=1.26
+tsfresh>=0.20
+ta-lib>=0.4
+
+<span class="cm"># 机器学习</span>
+scikit-learn>=1.3
+lightgbm>=4.1
+xgboost>=2.0
+shap>=0.44
+imbalanced-learn>=0.11
+
+<span class="cm"># 时序模型</span>
+prophet>=1.1
+statsmodels>=0.14
+pytorch-forecasting>=1.0
+
+<span class="cm"># 深度学习</span>
+torch>=2.1
+tensorflow>=2.14
+
+<span class="cm"># 异常检测</span>
+pyod>=1.1
+
+<span class="cm"># 聚类</span>
+hdbscan>=0.8
+
+<span class="cm"># 可视化</span>
+plotly>=5.18
+streamlit>=1.28
+matplotlib>=3.8
+seaborn>=0.13
+
+<span class="cm"># 服务化</span>
+fastapi>=0.104
+uvicorn>=0.24
+pydantic>=2.4
+
+<span class="cm"># 任务调度</span>
+apscheduler>=3.10
+celery>=5.3
+
+<span class="cm"># 配置 & 日志</span>
+pyyaml>=6.0
+loguru>=0.7
+python-dotenv>=1.0</pre>
+</div>
+
+
+</div>
+</body>
+</html>

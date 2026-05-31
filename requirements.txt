@@ -1,0 +1,12 @@
+# TradeFin_Insight 依赖（macOS / Python 3.10+）
+# —— 核心（必需）——
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.3
+matplotlib>=3.7
+networkx>=3.0
+# —— 可选增强（缺失时各模块走规则/统计兜底）——
+# lightgbm>=4.1        # 坏账/逾期模型（05/07），缺失退逻辑回归/规则
+# shap>=0.44           # 模型可解释（05/07）
+# prophet>=1.1         # 销售/现金流时序预测（07），缺失退移动平均/同比
+# statsmodels>=0.14    # STL 季节性分解，缺失退月度均值指数
