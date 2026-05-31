@@ -282,10 +282,11 @@ def generate(m: Master, rng) -> dict:
         due = bill_day + pd.Timedelta(days=term)
         q_c = c["q_c"]
         util = min(1.5, order_amt / max(c["授信额度"], 1))
-        mu = 5 + 70 * (1 - q_c)            # 回款延迟均值随 (1-q_c) 右移
-        sigma = 12 + 25 * (1 - q_c)
+        # 回款延迟（相对到期日）：多数客户接近到期回款，低 q_c 显著拖期（但不至于无限累积）
+        mu = -15 + 45 * (1 - q_c)
+        sigma = 10 + 20 * (1 - q_c)
         delay = int(round(rng.normal(mu, sigma)))
-        delay = max(delay, -10)
+        delay = max(delay, -15)
         pay_day = due + pd.Timedelta(days=delay)
         inv = f"INV{so_seq:06d}"
         dom_func = max(func_amt, key=func_amt.get)
@@ -307,7 +308,7 @@ def generate(m: Master, rng) -> dict:
         bad = 0
         default_month = ""
         if overdue_days > 0:
-            p_bad = _sig(-4.3 + 3.2 * (1 - q_c) + 1.2 * (overdue_days > 90)
+            p_bad = _sig(-3.2 + 3.2 * (1 - q_c) + 1.2 * (overdue_days > 90)
                          + 0.8 * (util > 0.9) + 0.6 * (c["是否失信被执行人"] == "是"))
             if rng.random() < p_bad:
                 bad = 1
@@ -356,13 +357,15 @@ def generate(m: Master, rng) -> dict:
 
     for mid, mm in m.mat.items():
         suppliers = mm["suppliers"]
+        raw_stock = raw_usage_qty[mid][0] * 0.5      # 期初安全库存
         for t, mon in enumerate(months):
             usage = raw_usage_qty[mid][t]
-            # 目标：覆盖本月投料 + 0.4 个月安全库存；产新期(8-10月)多囤
-            buf = 0.4
+            # 维持目标安全库存（产新期多囤），采购量 = 补足到目标，稳态≈消耗（避免无限累积）
+            target = usage * 0.5
             if int(mon.split("-")[1]) in (8, 9, 10):
-                buf += 0.3
-            need = usage * (1 + buf)
+                target = usage * 0.9
+            need = max(0.0, usage + target - raw_stock)
+            raw_stock = raw_stock + need - usage      # 期末库存
             if need <= 0:
                 continue
             unit_feed_price = mm["std_price"] * float(m.mat_price_factor[mid][t])
