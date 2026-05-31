@@ -195,6 +195,8 @@ def _build_products(rng, mat):
 
     guixi_ids = [mid for mid, m in mat.items() if m["guixi"]]
     normal_ids = [mid for mid, m in mat.items() if not m["guixi"]]
+    # 贵细药材名 → 编号（用于按产品名强制纳入，保证 BOM 与产品名一致，如安宫牛黄丸必含牛黄）
+    guixi_name2id = {m["中药材名称"]: mid for mid, m in mat.items() if m["guixi"]}
 
     for i, (nm, form, func, has_guixi) in enumerate(items):
         pid = f"P{ i+1:04d}"
@@ -202,9 +204,12 @@ def _build_products(rng, mat):
         n_mat = int(rng.integers(5, 16))
         chosen = list(rng.choice(normal_ids, size=min(n_mat, len(normal_ids)), replace=False))
         if has_guixi:
-            g = guixi_ids[rng.integers(0, len(guixi_ids))]
-            if g not in chosen:
-                chosen[0] = g
+            # 优先：产品名中出现的贵细药材必入（牛黄丸→牛黄、麝香保心丸→麝香…），保证名实一致与冲击可传导
+            named = [gid for gname, gid in guixi_name2id.items() if gname in nm]
+            forced = named if named else [guixi_ids[rng.integers(0, len(guixi_ids))]]
+            for k_, g in enumerate(forced):
+                if g not in chosen:
+                    chosen[k_ if k_ < len(chosen) else 0] = g
         recipe = []
         药材成本 = 0.0   # 每 1000 单位成品的药材成本
         for j, mid in enumerate(chosen):
