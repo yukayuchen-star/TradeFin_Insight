@@ -201,10 +201,10 @@ def forecast_cashflow(fc_sales, fin, sale, po):
 # ============ 4. 客户生命周期价值 CLV ============
 def forecast_clv(sales_profile, risk_score, years=3, discount=0.10):
     p = sales_profile[["客户编号", "客户名称", "客户类型", "累计毛利", "Recency天数",
-                       "sum_销售金额_last12m", "毛利率"]].copy()
+                       "近12月销售额", "毛利率"]].copy()
     r = risk_score[["客户编号", "坏账概率"]]
     m = p.merge(r, on="客户编号", how="left")
-    m["年化毛利"] = _num(m["sum_销售金额_last12m"]).fillna(0) * _num(m["毛利率"]).clip(0, 1).fillna(0)
+    m["年化毛利"] = _num(m["近12月销售额"]).fillna(0) * _num(m["毛利率"]).clip(0, 1).fillna(0)
     # 留存系数：近度越久越低、坏账概率越高越低
     rec = _num(m["Recency天数"]).fillna(180)
     retention = (1 - (rec / 365).clip(0, 1) * 0.5) * (1 - _num(m["坏账概率"]).fillna(0.05))
@@ -362,14 +362,19 @@ def make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta):
 def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale):
     rep = Report("预测与预警引擎报告", f"达仁堂 · 预测未来 {HORIZON} 月 · 至 {C.T0}")
     tot = fc_sales[fc_sales["对象类型"] == "总体"]
+    ins = make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta)
     n_red = int((alerts["级别"] == "🔴红").sum()) if not alerts.empty else 0
+    n_gap = int((fc_cash['是否缺口']=='是').sum())
+    mape = tot['回测MAPE'].dropna().iloc[0] if tot['回测MAPE'].notna().any() else float('nan')
     rep.kpi_cards([
         {"label": f"未来{HORIZON}月销售预测(元)", "value": f"{tot['预测值'].sum():,.0f}"},
-        {"label": "销售回测MAPE", "value": f"{tot['回测MAPE'].dropna().iloc[0]:.1f}%" if tot['回测MAPE'].notna().any() else "—"},
-        {"label": "现金缺口月", "value": f"{(fc_cash['是否缺口']=='是').sum()}"},
+        {"label": "销售回测MAPE", "value": f"{mape:.1f}%" if mape == mape else "—",
+         "level": "green" if mape < 20 else "yellow"},
+        {"label": "现金缺口月", "value": f"{n_gap}", "level": "red" if n_gap > 2 else "green"},
         {"label": "预警总数", "value": f"{len(alerts)}"},
-        {"label": "🔴红色预警", "value": f"{n_red}"},
+        {"label": "🔴红色预警", "value": f"{n_red}", "level": "red" if n_red > 0 else "green"},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
 
     # 1 销售预测
     rep.section("一、销售额预测（趋势×季节分解 + 80% 区间）")
@@ -428,8 +433,13 @@ def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale):
     rep.close_section()
 
     rep.section("七、预测可信度与行动建议")
-    rep.insights(make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "各域明细/汇总 + 02–06 结论 CSV + 图谱；特征严格时间隔离防泄漏（PRD 09）"),
+        ("口径", f"销售预测=趋势×季节(乘法)分解，{SEASON}月周期、80%区间(z={Z80})；需求经 BOM 折算+校准系数 k；现金流按 DSO/DPO 滞后；预警阈值见 ALERT_CFG（可配置）"),
+        ("模型与回测", f"Prophet/statsmodels 缺失→自实现分解兜底；留出窗回测 MAPE（销售总体 {mape:.1f}%）；坏账概率与解释同源 05；预警规则×模型双层去重分级"),
+    ])
     return rep
 
 

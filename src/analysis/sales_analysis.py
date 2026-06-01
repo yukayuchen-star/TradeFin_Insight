@@ -262,14 +262,18 @@ def make_insights(prof, ps, m, seg_method):
 # ============ 报告 ============
 def build_report(prof, ps, m, cross, seg_method):
     rep = Report("销售域分析报告", f"达仁堂 · 数据期间 {m['月份'].min()} ~ {m['月份'].max()}")
-    # KPI
+    ins = make_insights(prof, ps, m, seg_method)
+    gp_rate = m["毛利"].sum() / m["销售额"].sum()
+    # KPI（信号灯）
     rep.kpi_cards([
         {"label": "累计销售额(元)", "value": f"{m['销售额'].sum():,.0f}"},
         {"label": "累计毛利(元)", "value": f"{m['毛利'].sum():,.0f}"},
-        {"label": "整体毛利率", "value": f"{m['毛利'].sum()/m['销售额'].sum():.1%}"},
+        {"label": "整体毛利率", "value": f"{gp_rate:.1%}",
+         "level": "green" if gp_rate > 0.30 else ("yellow" if gp_rate > 0.20 else "red")},
         {"label": "活跃客户数", "value": f"{prof['客户编号'].nunique()}"},
         {"label": "成品数", "value": f"{ps['成品编号'].nunique()}"},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
     # 1 趋势与季节性
     rep.section("一、销售趋势与季节性")
     fig, ax = plt.subplots(figsize=(9, 3.2))
@@ -315,8 +319,13 @@ def build_report(prof, ps, m, cross, seg_method):
     rep.close_section()
     # 6 洞察
     rep.section("六、洞察结论与决策建议")
-    rep.insights(make_insights(prof, ps, m, seg_method))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "销售订单明细表/应收账款明细表/历史回款记录表/销售退货表/成品主数据表/客户信息表 + 购买二部图 graph_edges"),
+        ("口径", "毛利率=毛利/销售额；RFM 与画像特征按 PRD 01 §9；PVM 归因 ΔGP=销量+价格+成本效应（自检拟合误差<5%）"),
+        ("方法", f"客户分群：{seg_method}；ABC 帕累托分层；交叉销售=共购二部图提升度 lift"),
+    ])
     return rep
 
 
@@ -346,7 +355,10 @@ def main():
                  "sum_销售金额_last3m", "sum_销售金额_last12m", "trend_销售金额_last12m",
                  "buy_degree", "buy_pagerank", "buy_community"]
     cust_cols = [c for c in cust_cols if c in prof.columns]
-    save_output(prof[cust_cols].round(4), "sales_customer_profile.csv")
+    bi_rename = {"sum_销售金额_last3m": "近3月销售额", "sum_销售金额_last12m": "近12月销售额",
+                 "trend_销售金额_last12m": "近12月销售趋势斜率", "buy_degree": "购买网络度",
+                 "buy_pagerank": "购买网络PageRank", "buy_community": "购买社区编号"}
+    save_output(prof[cust_cols].round(4).rename(columns=bi_rename), "sales_customer_profile.csv")
     save_output(ps.round(4), "sales_product_summary.csv")
     save_output(m.round(4), "sales_monthly_summary.csv")
     save_output(cross, "sales_cross_sell.csv")

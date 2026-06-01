@@ -416,13 +416,18 @@ def make_insights(feat, conc, sup, meta, truth_auc, red, yellow):
 # ============ 报告 ============
 def build_report(feat, action, conc, sup, importance, iv_df, meta, truth_auc, red, yellow):
     rep = Report("风险域分析报告", f"达仁堂 · 数据期间至 {C.T0}")
+    ins = make_insights(feat, conc, sup, meta, truth_auc, red, yellow)
+    n_high = int((feat['坏账概率'] >= red).sum())
     rep.kpi_cards([
         {"label": "客户数", "value": f"{len(feat)}"},
         {"label": "整体逾期率", "value": f"{feat['逾期率'].mean():.1%}"},
-        {"label": "高风险客户数", "value": f"{(feat['坏账概率'] >= red).sum()}"},
+        {"label": "高风险客户数", "value": f"{n_high}",
+         "level": "red" if n_high > 0 else "green"},
         {"label": "应收敞口(元)", "value": f"{feat['剩余应收'].sum():,.0f}"},
-        {"label": "模型AUC", "value": f"{meta.get('AUC_holdout', float('nan')):.3f}"},
+        {"label": "模型AUC", "value": f"{meta.get('AUC_holdout', float('nan')):.3f}",
+         "level": "green" if meta.get('AUC_holdout', 0) >= 0.7 else "yellow"},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
 
     # 1 风险总览：坏账概率分布
     rep.section("一、风险总览", "客户坏账概率分布与风险分层。")
@@ -485,8 +490,13 @@ def build_report(feat, action, conc, sup, importance, iv_df, meta, truth_auc, re
 
     # 7 洞察
     rep.section("七、洞察结论与决策建议")
-    rep.insights(make_insights(feat, conc, sup, meta, truth_auc, red, yellow))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "应收账款明细表/历史回款记录表/客户授信与信用变更表/客户信息表/销售订单明细表/供应商风险表 + 同集团图"),
+        ("口径", f"风险分层为 lift 相对口径（基率≈{feat['坏账概率'].mean():.1%}，关注≥{yellow:.1%}/高风险≥{red:.1%}）；信用评分 PDO=50、基准600；HHI>0.18 或 Top1>25% 超标"),
+        ("模型与回测", f"主模型 {meta.get('方法','规则兜底')}；留出 AUC={meta.get('AUC_holdout', float('nan')):.3f}；真值表 AUC={truth_auc:.3f}；shap 缺失以逻辑回归系数贡献替代；等概率校准(isotonic)"),
+    ])
     return rep
 
 

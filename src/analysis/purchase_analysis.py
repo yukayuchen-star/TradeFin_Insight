@@ -186,13 +186,20 @@ def make_insights(ev, ms, anomaly, anomaly_rate):
 # ============ 报告 ============
 def build_report(ev, ms, anomaly, monthly, idx, anomaly_method):
     rep = Report("采购域分析报告（中药材）", f"达仁堂 · 数据期间 {monthly['月份'].min()} ~ {monthly['月份'].max()}")
+    anomaly_rate = len(anomaly) / max(len(load_table('采购订单明细表')), 1)
+    ins = make_insights(ev, ms, anomaly, anomaly_rate)
+    ontime = ev['准时率'].mean(); qual = ev['合格率均值'].mean()
     rep.kpi_cards([
         {"label": "累计采购额(元)", "value": f"{ev['采购额'].sum():,.0f}"},
         {"label": "供应商数", "value": f"{ev['供应商编号'].nunique()}"},
-        {"label": "平均到货准时率", "value": f"{ev['准时率'].mean():.1%}"},
-        {"label": "平均质量合格率", "value": f"{ev['合格率均值'].mean():.1%}"},
-        {"label": "单点依赖药材数", "value": f"{(ms['单点依赖']=='是').sum()}"},
+        {"label": "平均到货准时率", "value": f"{ontime:.1%}",
+         "level": "green" if ontime > 0.90 else ("yellow" if ontime > 0.80 else "red")},
+        {"label": "平均质量合格率", "value": f"{qual:.1%}",
+         "level": "green" if qual > 0.95 else ("yellow" if qual > 0.90 else "red")},
+        {"label": "单点依赖药材数", "value": f"{(ms['单点依赖']=='是').sum()}",
+         "level": "yellow" if (ms['单点依赖']=='是').sum() > 0 else "green"},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
     # 1 药材价格走势与异常
     rep.section("一、中药材价格走势与异常", f"异常检测方法：{anomaly_method}（贵细药材价格冲击可见）")
     fig, ax = plt.subplots(figsize=(9, 3.2))
@@ -236,8 +243,13 @@ def build_report(ev, ms, anomaly, monthly, idx, anomaly_method):
     rep.close_section()
     # 5 洞察
     rep.section("五、洞察结论与决策建议")
-    rep.insights(make_insights(ev, ms, anomaly, len(anomaly) / max(len(load_table('采购订单明细表')), 1)))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "采购订单明细表/入库质检表/应付账款明细表/供应商信息表/中药材主数据表/BOM配方表/中药材价格指数表 + 供应二部图"),
+        ("口径", "综合评分=履约40%+质量40%+价格稳定20%；HHI 集中度；DPO 见月度应付周转；断供暴露经 BOM 折算至成品收入"),
+        ("方法", f"价格异常检测：{anomaly_method}；集团穿透按所属集团编号聚合识别真实集中度"),
+    ])
     return rep
 
 

@@ -40,8 +40,16 @@ h2 { font-size:18px; border-left:4px solid #2c7be5; padding-left:10px; margin:28
 .card .label { font-size:12px; color:#7f8c8d; }
 .card .value { font-size:22px; font-weight:600; margin-top:4px; }
 .card .delta { font-size:12px; margin-top:2px; }
+.card.lv { border-left:4px solid #ccc; }
 .up { color:#e74c3c; } .down { color:#27ae60; }
+.summary { background:#fffdf5; border:1px solid #f0e6c8; border-left:4px solid #f39c12; border-radius:10px; padding:14px 20px; margin:14px 0; }
+.summary h2 { border:none; padding:0; margin:0 0 8px; font-size:17px; color:#b9770e; }
+.summary ol { margin:0; padding-left:22px; }
+.summary li { font-size:14px; line-height:1.7; color:#3a3f44; }
 .section { background:#fff; border-radius:10px; padding:16px 20px; margin:10px 0; box-shadow:0 1px 4px rgba(0,0,0,.05); }
+.appendix { background:#f7f9fb; border:1px dashed #cfd8e0; border-radius:10px; padding:14px 20px; margin:14px 0; font-size:13px; color:#5a636b; }
+.appendix h2 { border:none; padding:0; margin:0 0 8px; font-size:15px; color:#5a636b; }
+.appendix .row { margin:4px 0; } .appendix .k { font-weight:600; color:#46505a; }
 .intro { color:#555; font-size:14px; margin-bottom:10px; }
 img.chart { max-width:100%; height:auto; display:block; margin:8px 0; }
 table { border-collapse:collapse; width:100%; font-size:13px; margin:8px 0; }
@@ -70,8 +78,15 @@ class Report:
         self.parts = []
 
     # ---- 组件 ----
+    def exec_summary(self, items, title="执行摘要"):
+        """置顶执行摘要：3~5 条最关键洞察（带数字）。items: list[str]。"""
+        lis = "".join(f"<li>{t}</li>" for t in items)
+        self.parts.append(f'<div class="summary"><h2>📌 {title}</h2><ol>{lis}</ol></div>')
+        return self
+
     def kpi_cards(self, cards):
-        """cards: list of dict(label, value, delta=None, level=None)。"""
+        """cards: list of dict(label, value, delta=None, level=None)。
+        level ∈ {red,yellow,green,info} 时左边框作信号灯。"""
         html = ['<div class="cards">']
         for c in cards:
             delta = ""
@@ -79,7 +94,10 @@ class Report:
                 cls = "up" if c["delta"] >= 0 else "down"
                 arrow = "▲" if c["delta"] >= 0 else "▼"
                 delta = f'<div class="delta {cls}">{arrow} {abs(c["delta"]):.1%}</div>'
-            html.append(f'<div class="card"><div class="label">{c["label"]}</div>'
+            lv = c.get("level")
+            cls = "card lv" if lv else "card"
+            style = f' style="border-left-color:{LEVEL_COLOR[lv]}"' if lv in LEVEL_COLOR else ""
+            html.append(f'<div class="{cls}"{style}><div class="label">{c["label"]}</div>'
                         f'<div class="value">{c["value"]}</div>{delta}</div>')
         html.append("</div>")
         self.parts.append("".join(html))
@@ -133,6 +151,17 @@ class Report:
     def close_section(self):
         if self.parts and isinstance(self.parts[-1], tuple):
             self.parts[-1][1].append("</div>")
+        return self
+
+    def appendix(self, items, title="附录：口径 · 数据来源 · 模型与回测"):
+        """附录块。items: list of (标签, 说明) 或 str。"""
+        rows = []
+        for it in items:
+            if isinstance(it, (list, tuple)):
+                rows.append(f'<div class="row"><span class="k">{it[0]}：</span>{it[1]}</div>')
+            else:
+                rows.append(f'<div class="row">{it}</div>')
+        self.parts.append(f'<div class="appendix"><h2>{title}</h2>{"".join(rows)}</div>')
         return self
 
     # ---- 渲染 ----

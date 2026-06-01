@@ -25,8 +25,9 @@
 | 05 风险域 | ✅ | `src.analysis.risk_analysis`（坏账模型AUC≈0.73+SHAP替代+规则兜底） |
 | 06 跨域联动(核心) | ✅ | `src.analysis.cross_domain_analysis`（成本传导/备料/价值×风险/多跳暴露/What-if） |
 | 07 预测与预警 | ✅ | `src.analysis.forecast_alert`（趋势×季节预测+8类双层预警清单） |
+| 08 报告/BI 规范对齐 | ✅ | 统一模板（执行摘要+KPI信号灯+附录）全模块落地；`src.common.overview` → `reports/index.html` 总览+BI对接 |
 
-> 每模块均产出「自包含 HTML 报告 + 结论 CSV(utf-8-sig)」，输出到 `reports/` 与 `outputs/`。
+> 每模块均产出「自包含 HTML 报告 + 结论 CSV(utf-8-sig)」，输出到 `reports/` 与 `outputs/`；总览页 `reports/index.html` 汇总六报告导航+全局KPI+预警看板。
 > 待办：跑通端到端编排脚本、按真实反馈调优、（可选）时序/DL 增强。
 
 > 现有代码是「初步分析」，预期会一起重构，不要把它当成定稿。

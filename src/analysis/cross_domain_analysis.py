@@ -312,13 +312,18 @@ def make_insights(ct, cov, cvr, expo, syn, scen):
 def build_report(ct, cov, cvr, expo, syn, scen, fin):
     rep = Report("跨域联动交叉分析报告", f"达仁堂 · 销售×采购×财务×风险 · 至 {C.T0}")
     nh = ct[ct["含牛黄"]]
+    ins = make_insights(ct, cov, cvr, expo, syn, scen)
+    max_expo = expo['收入暴露占比'].max() if not expo.empty else 0
     rep.kpi_cards([
         {"label": "含牛黄成品数", "value": f"{nh['成品编号'].nunique()}"},
-        {"label": "牛黄冲击毛利侵蚀(元)", "value": f"{abs(nh['毛利侵蚀额'].sum()):,.0f}"},
+        {"label": "牛黄冲击毛利侵蚀(元)", "value": f"{abs(nh['毛利侵蚀额'].sum()):,.0f}", "level": "yellow"},
         {"label": "缺料风险(类别×月)", "value": f"{(cov['备料状态']=='缺料风险').sum()}"},
-        {"label": "高价值高风险客户", "value": f"{(cvr['象限']=='高价值高风险(攻坚)').sum()}"},
-        {"label": "最大供应链暴露占比", "value": f"{expo['收入暴露占比'].max():.1%}" if not expo.empty else "—"},
+        {"label": "高价值高风险客户", "value": f"{(cvr['象限']=='高价值高风险(攻坚)').sum()}",
+         "level": "yellow" if (cvr['象限']=='高价值高风险(攻坚)').sum() > 0 else "green"},
+        {"label": "最大供应链暴露占比", "value": f"{max_expo:.1%}" if not expo.empty else "—",
+         "level": "red" if max_expo > 0.1 else ("yellow" if max_expo > 0.05 else "green")},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
 
     # 1 成本传导
     rep.section("一、贵细药材成本传导 → 毛利侵蚀",
@@ -398,8 +403,13 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin):
 
     # 8 联动洞察
     rep.section("八、联动洞察与决策建议（跨域）")
-    rep.insights(make_insights(ct, cov, cvr, expo, syn, scen))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "消费 02–05 结论 CSV + 投料/BOM/库存/图谱 graph_edges（不重复造单域指标）"),
+        ("口径", "成本传导经 投料×BOM 折算单位药材成本；备料覆盖率=期末原料库存/月消耗，按类别自身基准判相对异常；供应链暴露限独家药材避免重复计数"),
+        ("方法", "传导弹性 log-log 回归；多跳图谱遍历 供应商→药材→成品→客户；What-if 参数化冲击经 BOM/图谱推演敏感度"),
+    ])
     return rep
 
 

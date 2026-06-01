@@ -108,13 +108,17 @@ def make_insights(m, ccc, prof):
 # ============ 报告 ============
 def build_report(m, ccc, prof):
     rep = Report("财务域分析报告", f"达仁堂 · 数据期间 {m['月份'].min()} ~ {m['月份'].max()}")
+    ins = make_insights(m, ccc, prof)
+    cushion = m["现金安全垫月数"].iloc[-1]
     rep.kpi_cards([
         {"label": "累计营收(元)", "value": f"{m['营业收入'].sum():,.0f}"},
         {"label": "平均毛利率", "value": f"{m['毛利率'].mean():.1%}"},
         {"label": "平均净利率", "value": f"{m['净利率'].mean():.1%}"},
         {"label": "期末CCC(天)", "value": f"{m['CCC'].iloc[-1]:.0f}"},
-        {"label": "期末现金(元)", "value": f"{m['期末现金余额'].iloc[-1]:,.0f}"},
+        {"label": "现金安全垫(月)", "value": f"{cushion:.1f}",
+         "level": "red" if cushion < 1.5 else ("yellow" if cushion < 3 else "green")},
     ])
+    rep.exec_summary([t[0] for t in ins[:4]])
     x = m["月份"]; step = max(1, len(x) // 12)
     # 1 盈利能力
     rep.section("一、盈利能力趋势")
@@ -157,8 +161,13 @@ def build_report(m, ccc, prof):
     rep.close_section()
     # 5 洞察
     rep.section("五、洞察结论与决策建议")
-    rep.insights(make_insights(m, ccc, prof))
+    rep.insights(ins)
     rep.close_section()
+    rep.appendix([
+        ("数据来源", "财务月度汇总表/现金流量月度表/销售订单明细表"),
+        ("口径", "CCC=DSO+DIO−DPO（DIO 三段=原料/在制/成品）；毛利率=毛利/营收；现金安全垫=期末现金/月均现金支出；口径见 PRD 01 §9"),
+        ("方法", "CCC 首末月加法瀑布分解；毛利单位量价成本效应分解；自检：瀑布各项之和≈ΔCCC（误差<5%）"),
+    ])
     return rep
 
 
