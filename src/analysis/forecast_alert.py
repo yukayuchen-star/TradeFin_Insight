@@ -150,6 +150,7 @@ def _fc_prophet(y, dates, h, season):
     if len(y) < season + 3:
         raise ValueError("Prophet 数据过短")
     df = pd.DataFrame({"ds": _to_ts_index(dates), "y": y})
+    np.random.seed(C.SEED)   # 固定 Prophet 不确定区间的后验采样，保证可复现
     m = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False,
                 seasonality_mode="multiplicative", interval_width=0.8)
     m.fit(df)

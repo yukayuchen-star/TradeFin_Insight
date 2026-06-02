@@ -408,7 +408,8 @@ def build_master(rng) -> Master:
             sup_cate.setdefault(s, []).append(m["药材类别"])
     for s, rec in sup.items():
         cs = sup_cate.get(s)
-        rec["主营药材类别"] = (max(set(cs), key=cs.count) if cs else "根茎类")
+        # sorted 保证计数并列时 tie-break 确定（set 迭代序受 PYTHONHASHSEED 影响→不可复现）
+        rec["主营药材类别"] = (max(sorted(set(cs)), key=cs.count) if cs else "根茎类")
     df_sup["主营药材类别"] = df_sup["供应商编号"].map(lambda s: sup[s]["主营药材类别"])
     df_sup["是否独家稀缺供应"] = df_sup["供应商编号"].map(lambda s: sup[s]["是否独家稀缺供应"])
 
