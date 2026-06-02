@@ -28,6 +28,7 @@
 | 08 报告/BI 规范对齐 | ✅ | 统一模板（执行摘要+KPI信号灯+附录）全模块落地；`src.common.overview` → `reports/index.html` 总览+BI对接 |
 
 > 每模块均产出「自包含 HTML 报告 + 结论 CSV(utf-8-sig)」，输出到 `reports/` 与 `outputs/`；总览页 `reports/index.html` 汇总六报告导航+全局KPI+预警看板。
+> PRD09 审计后新增可复用 D 算子 `ff.stl_decompose/stl_anomaly`（statsmodels，缺库降级）：04 STL 分解营收/毛利率（趋势/季节/残差）；03 价格异常「3σ/STL/IForest 三法对照」取多法一致为高可信 + 采购需求 STL 异常。
 > 待办：跑通端到端编排脚本、按真实反馈调优、（可选）时序/DL 增强。
 
 > 现有代码是「初步分析」，预期会一起重构，不要把它当成定稿。

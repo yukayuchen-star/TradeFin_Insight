@@ -112,6 +112,52 @@ def rolling_window_snapshot(df, key, period_col, value_col, windows=(3, 6, 12), 
     return pd.DataFrame(rows)
 
 
+def stl_decompose(y, dates, period=12, robust=True):
+    """算子D：STL 趋势/季节/残差分解（statsmodels）。
+    缺库或样本 < 2 个季节周期 → 返回 (None, {})，由调用方降级。
+    返回 (components_df[月份/原值/趋势/季节/残差], meta{季节强度/残差强度/趋势净变化})。"""
+    try:
+        from statsmodels.tsa.seasonal import STL
+    except Exception:
+        return None, {}
+    ys = pd.to_numeric(pd.Series(list(y)), errors="coerce").astype(float)
+    if ys.notna().sum() < 2 * period:
+        return None, {}
+    idx = pd.PeriodIndex(list(dates), freq="M").to_timestamp()
+    s = pd.Series(ys.values, index=idx).interpolate().bfill().ffill()
+    res = STL(s, period=period, robust=robust).fit()
+    comp = pd.DataFrame({"月份": list(dates), "原值": s.values,
+                         "趋势": res.trend.values, "季节": res.seasonal.values,
+                         "残差": res.resid.values})
+    tot_sd = float(s.std()) or 1.0
+    meta = {"季节强度": round(float(res.seasonal.std()) / tot_sd, 3),
+            "残差强度": round(float(res.resid.std()) / tot_sd, 3),
+            "趋势净变化": round(float(res.trend.iloc[-1] - res.trend.iloc[0]), 6)}
+    return comp, meta
+
+
+def stl_anomaly(panel, key, time_col, value_col, period=12, z=2.5, robust=True):
+    """算子D：对每个 key 的月度序列做 STL，按残差 z 分数标记异常点（突增/突降）。
+    panel 须为已聚合的长表 [key, time_col, value_col]（一行一个 key×月）。
+    返回长表：key/月份/{value_col}/趋势/季节/残差/残差z/方向/是否STL异常；缺库或全部太短→空表。"""
+    try:
+        from statsmodels.tsa.seasonal import STL  # noqa: F401
+    except Exception:
+        return pd.DataFrame()
+    rows = []
+    for k, g in panel.sort_values(time_col).groupby(key):
+        comp, _ = stl_decompose(g[value_col].values, list(g[time_col]), period=period, robust=robust)
+        if comp is None:
+            continue
+        sd = comp["残差"].std() or 1.0
+        comp[key] = k
+        comp["残差z"] = (comp["残差"] / sd).round(3)
+        comp["方向"] = np.where(comp["残差z"] > 0, "突增", "突降")
+        comp["是否STL异常"] = (comp["残差z"].abs() > z).map({True: "是", False: "否"})
+        rows.append(comp.rename(columns={"原值": value_col}))
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+
+
 def graph_features(edges, edge_type=None, directed=False, weight_col="weight", prefix=""):
     """算子E：构图并返回每节点的度/加权度/中心性/PageRank/社区。
     networkx 缺失时退化为基于 groupby 的度/加权度。"""

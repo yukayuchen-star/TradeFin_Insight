@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 from ..common import sim_config as C
 from ..common.data_loader import load_table, save_output
 from ..common.report import Report
+from ..common import feature_factory as ff
 from .sales_analysis import _profit_pvm   # 复用逐成品 PVM 归因
 
 
@@ -106,7 +107,7 @@ def make_insights(m, ccc, prof):
 
 
 # ============ 报告 ============
-def build_report(m, ccc, prof):
+def build_report(m, ccc, prof, stl=None, stl_meta=None):
     rep = Report("财务域分析报告", f"达仁堂 · 数据期间 {m['月份'].min()} ~ {m['月份'].max()}")
     ins = make_insights(m, ccc, prof)
     cushion = m["现金安全垫月数"].iloc[-1]
@@ -129,6 +130,46 @@ def build_report(m, ccc, prof):
     ax.legend(fontsize=8); ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
     rep.chart(fig, "毛利率/净利率走势——可观察贵细药材价格冲击对毛利率的压缩。")
     rep.close_section()
+
+    # 1b STL 时序分解（趋势/季节/残差）
+    if stl is not None and not stl.empty:
+        stl_meta = stl_meta or {}
+        rep.section("一·补、STL 时序分解（趋势 / 季节 / 残差）",
+                    "用 STL 把营收与毛利率分离为长期趋势、年度季节、不规则残差——回答“下滑里多少是趋势、多少是季节、多少是一次性冲击”。")
+        for label in ["营收", "毛利率"]:
+            d = stl[stl["指标"] == label].sort_values("月份")
+            if d.empty:
+                continue
+            mt = stl_meta.get(label, {})
+            fig, axes = plt.subplots(4, 1, figsize=(9, 6.2), sharex=True)
+            for ax, col, c in zip(axes, ["原值", "趋势", "季节", "残差"],
+                                  ["#2c3e50", "#2c7be5", "#27ae60", "#e74c3c"]):
+                ax.plot(d["月份"], d[col], color=c, lw=1.4, marker="o", ms=2)
+                ax.set_ylabel(col, fontsize=8); ax.tick_params(labelsize=6)
+                if col == "残差":
+                    ax.axhline(0, color="#888", lw=.5)
+                    ab = d[d["是否残差异常"] == "是"]
+                    if not ab.empty:
+                        ax.scatter(ab["月份"], ab["残差"], color="#c0392b", s=28, zorder=5)
+            xs = list(d["月份"]); step = max(1, len(xs) // 12)
+            axes[-1].set_xticks(range(0, len(xs), step))
+            axes[-1].set_xticklabels(xs[::step], rotation=45, fontsize=6)
+            cap = (f"{label} STL 分解：季节强度 {mt.get('季节强度','—')}（季节项振幅/总振幅）、"
+                   f"残差强度 {mt.get('残差强度','—')}、趋势净变化 {mt.get('趋势净变化','—')}"
+                   f"{'（比率）' if label=='毛利率' else '（元）'}；红点=残差异常月（|z|>2，一次性冲击候选）。")
+            rep.chart(fig, cap)
+        gm = stl_meta.get("毛利率", {})
+        if gm:
+            tn = gm.get("趋势净变化", 0)
+            direction = "下行" if tn < 0 else "上行"
+            n_ab = int((stl[(stl["指标"] == "毛利率") & (stl["是否残差异常"] == "是")]).shape[0])
+            rep.insights([(
+                f"毛利率呈长期{direction}趋势（趋势净变化 {tn:+.4f}），季节强度 {gm.get('季节强度','—')}，"
+                f"识别残差异常月 {n_ab} 个（一次性冲击候选）。",
+                "区分应对：趋势性下滑→成本结构/调价（联动 06 成本传导）；季节性→旺季备货节奏；残差冲击→定位单月事件复盘。",
+                "yellow" if tn < 0 else "green")])
+        rep.close_section()
+
     # 2 营运资金 CCC
     rep.section("二、营运资金效率 CCC = DSO + DIO − DPO")
     fig, ax = plt.subplots(figsize=(9, 3))
@@ -195,15 +236,37 @@ def _waterfall(rep, ccc, m):
     rep.chart(fig, "CCC 变动瀑布分解（红=拉长周期，绿=缩短）——定位营运资金恶化/改善来源。")
 
 
+# ============ STL 时序分解（算子D：趋势/季节/残差）============
+def build_stl(m, period=12):
+    """对营收与毛利率做 STL 分解，分离 趋势/季节/残差。
+    statsmodels 缺失或样本 <2 周期 → 返回 (空表, {})，报告与 CSV 优雅跳过。"""
+    md = m.sort_values("月份")
+    out, meta = [], {}
+    for col, label in [("营业收入", "营收"), ("毛利率", "毛利率")]:
+        comp, mt = ff.stl_decompose(md[col].values, list(md["月份"]), period=period)
+        if comp is None:
+            continue
+        comp.insert(0, "指标", label)
+        # 残差异常月：|残差| > 2σ
+        sd = comp["残差"].std() or 1.0
+        comp["残差z"] = (comp["残差"] / sd).round(3)
+        comp["是否残差异常"] = (comp["残差z"].abs() > 2).map({True: "是", False: "否"})
+        out.append(comp)
+        meta[label] = mt
+    stl = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    return stl, meta
+
+
 def main():
     fin = load_table("财务月度汇总表")
     cf = load_table("现金流量月度表")
     sale = load_table("销售订单明细表")
 
-    print("[1/3] 月度财务指标 + CCC/毛利分解 ...")
+    print("[1/3] 月度财务指标 + CCC/毛利分解 + STL 时序分解 ...")
     m = build_monthly(fin, cf)
     ccc = build_ccc_decomp(m)
     prof = build_profit_diagnosis(sale, m)
+    stl, stl_meta = build_stl(m)
 
     print("[2/3] 写结论 CSV ...")
     ms_cols = ["月份", "营业收入", "营业成本", "毛利率", "净利率", "期间费用率",
@@ -213,15 +276,21 @@ def main():
     save_output(m[ms_cols].round(4), "finance_monthly_summary.csv")
     save_output(ccc.round(4), "finance_ccc_decomp.csv")
     save_output(prof.round(4), "finance_profit_diagnosis.csv")
+    if not stl.empty:
+        save_output(stl.round(6), "finance_stl_decomp.csv")
 
     print("[3/3] 生成 HTML 报告 ...")
-    path = build_report(m, ccc, prof).save("finance_report.html")
+    path = build_report(m, ccc, prof, stl, stl_meta).save("finance_report.html")
     # 自检
     rec = (ccc["ΔDSO"] + ccc["Δ原料DIO"] + ccc["Δ在制DIO"] + ccc["Δ成品DIO"] - ccc["ΔDPO"])
     err = (rec - ccc["ΔCCC"]).abs().sum() / max(ccc["ΔCCC"].abs().sum(), 1)
     seg = (m["原料DIO"] + m["在制DIO"] + m["成品DIO"] - m["DIO"]).abs().max()
     print(f"  ΔCCC 分解误差(占比)={err:.4%}  {'✅' if err < 0.01 else '⚠️'}")
     print(f"  三段DIO之和 vs 总DIO 最大误差={seg:.4f}  {'✅' if seg < 0.5 else '⚠️'}")
+    if not stl.empty:
+        print(f"  STL 分解：{stl_meta}")
+    else:
+        print("  STL 分解：跳过（statsmodels 缺失或样本不足，降级）")
     print(f"完成。报告：{path}")
 
 

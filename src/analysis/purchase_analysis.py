@@ -146,6 +146,72 @@ def detect_price_anomaly(po, mat):
     return out, method, float((p["是否异常"] == "是").mean())
 
 
+# ============ 价格异常·多法对照（3σ / STL残差 / IsolationForest）============
+def anomaly_method_compare(po, mat):
+    """月度价格异常三法对照：对 中药材×月 的月均价分别用 3σ / STL残差 / IsolationForest 标记，
+    输出各法命中与一致性（多法共同标记=高可信）。STL/IForest 缺库则该法跳过、其余照常。"""
+    panel = po.groupby(["中药材编号", "月份"]).apply(
+        lambda d: d["采购金额"].sum() / max(d["采购数量"].sum(), 1e-9), include_groups=False
+    ).rename("月均价").reset_index()
+    panel = panel.merge(mat[["中药材编号", "中药材名称", "是否贵细稀缺"]], on="中药材编号", how="left")
+    panel = panel.sort_values(["中药材编号", "月份"])
+    # 方法A：3σ（材料内 z 分数）
+    grp = panel.groupby("中药材编号")["月均价"]
+    panel["价格z"] = ((panel["月均价"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)).round(3)
+    panel["命中_3σ"] = panel["价格z"].abs() > 2
+    # 方法B：STL 残差（算子D）
+    stl = ff.stl_anomaly(panel[["中药材编号", "月份", "月均价"]], "中药材编号", "月份", "月均价", period=12, z=2)
+    has_stl = not stl.empty
+    if has_stl:
+        panel = panel.merge(stl[["中药材编号", "月份", "残差z", "是否STL异常"]], on=["中药材编号", "月份"], how="left")
+        panel["命中_STL"] = panel["是否STL异常"] == "是"
+    else:
+        panel["残差z"] = np.nan; panel["命中_STL"] = False
+    # 方法C：IsolationForest（价格z + 环比）
+    panel["环比"] = panel.groupby("中药材编号")["月均价"].pct_change().round(4)
+    panel["命中_IForest"] = False
+    try:
+        from sklearn.ensemble import IsolationForest
+        feats = panel[["价格z", "环比"]].replace([np.inf, -np.inf], np.nan).fillna(0).values
+        iso = IsolationForest(n_estimators=200, contamination=0.05, random_state=C.SEED).fit(feats)
+        panel["IForest分"] = (-iso.score_samples(feats)).round(3)
+        thr = np.quantile(panel["IForest分"], 0.95)
+        panel["命中_IForest"] = panel["IForest分"] >= thr
+    except Exception:
+        panel["IForest分"] = np.nan
+    # 汇总命中
+    methods = [("3σ", "命中_3σ"), ("STL", "命中_STL"), ("IForest", "命中_IForest")]
+    panel["命中方法"] = panel.apply(
+        lambda r: "；".join(n for n, c in methods if bool(r[c])), axis=1)
+    panel["命中方法数"] = panel[[c for _, c in methods]].sum(axis=1).astype(int)
+    panel["可信度"] = pd.cut(panel["命中方法数"], [-1, 0, 1, 2, 3],
+                            labels=["正常", "低(单法)", "中(两法)", "高(三法)"])
+    out = panel[panel["命中方法数"] > 0].copy().sort_values(
+        ["命中方法数", "价格z"], ascending=[False, False], key=lambda s: s.abs() if s.name == "价格z" else s)
+    cols = ["中药材编号", "中药材名称", "是否贵细稀缺", "月份", "月均价", "价格z", "残差z",
+            "IForest分", "环比", "命中方法", "命中方法数", "可信度"]
+    method_txt = "3σ" + ("＋STL残差" if has_stl else "") + ("＋IsolationForest" if "IForest分" in panel else "")
+    return out[[c for c in cols if c in out.columns]], method_txt, has_stl
+
+
+# ============ 采购需求异常（STL 残差，算子D）============
+def demand_anomaly(po, mat):
+    """对 中药材×月 的月采购量做 STL 分解，按残差标记异常需求月（突增/突降）。
+    缺 statsmodels → 返回空表（报告/CSV 优雅跳过）。"""
+    # 采购量天然批量/脉冲（缺货才下单），用较严阈值 z>2.5 只留真正突变，避免把正常批量当异常
+    panel = po.groupby(["中药材编号", "月份"])["采购数量"].sum().rename("月采购量").reset_index()
+    stl = ff.stl_anomaly(panel, "中药材编号", "月份", "月采购量", period=12, z=2.5)
+    if stl.empty:
+        return pd.DataFrame()
+    ab = stl[stl["是否STL异常"] == "是"].merge(
+        mat[["中药材编号", "中药材名称", "是否贵细稀缺", "药材类别"]], on="中药材编号", how="left")
+    ab["趋势季节基线"] = (ab["趋势"] + ab["季节"]).round(1)
+    cols = ["中药材编号", "中药材名称", "药材类别", "是否贵细稀缺", "月份", "月采购量",
+            "趋势季节基线", "残差", "残差z", "方向"]
+    return ab[[c for c in cols if c in ab.columns]].sort_values(
+        "残差z", key=lambda s: s.abs(), ascending=False)
+
+
 # ============ 供应网络特征（算子E）============
 def supply_network(edges, mat):
     gf = ff.graph_features(edges, edge_type="供应", directed=False, weight_col="weight", prefix="sup_")
@@ -184,7 +250,8 @@ def make_insights(ev, ms, anomaly, anomaly_rate):
 
 
 # ============ 报告 ============
-def build_report(ev, ms, anomaly, monthly, idx, anomaly_method):
+def build_report(ev, ms, anomaly, monthly, idx, anomaly_method,
+                 price_compare=None, compare_method="", dem_anom=None):
     rep = Report("采购域分析报告（中药材）", f"达仁堂 · 数据期间 {monthly['月份'].min()} ~ {monthly['月份'].max()}")
     anomaly_rate = len(anomaly) / max(len(load_table('采购订单明细表')), 1)
     ins = make_insights(ev, ms, anomaly, anomaly_rate)
@@ -212,6 +279,32 @@ def build_report(ev, ms, anomaly, monthly, idx, anomaly_method):
     rep.chart(fig, "中药材价格指数——牛黄 2024-09 价格暴涨清晰可见。")
     rep.table(anomaly.head(8), max_rows=8, float_fmt="{:,.2f}")
     rep.close_section()
+
+    # 1b 价格异常·多法对照
+    if price_compare is not None and not price_compare.empty:
+        hi = int((price_compare["命中方法数"] >= 2).sum())
+        rep.section("一·补、价格异常多法对照（3σ / STL残差 / IsolationForest）",
+                    f"对 中药材×月 月均价并行三法检测（{compare_method}），多法共同标记=高可信。"
+                    f"月度异常点 {len(price_compare)} 个，其中多法一致(≥2法) {hi} 个。")
+        rep.table(price_compare.head(15), max_rows=15, float_fmt="{:,.2f}")
+        rep.insights([(
+            f"三法对照识别高可信价格异常 {hi} 个（≥2 法共同标记）——单法易误报，交叉验证更稳。",
+            "高可信异常优先人工比价/核查采购合规；仅单法命中的列为观察项。",
+            "yellow" if hi else "info")])
+        rep.close_section()
+
+    # 1c 采购需求异常（STL）
+    if dem_anom is not None and not dem_anom.empty:
+        rep.section("一·再补、采购需求异常（STL 残差，突增/突降）",
+                    "对 中药材×月 月采购量做 STL 分解，剔除趋势与季节后按残差标记异常需求月。")
+        rep.table(dem_anom.head(12), max_rows=12, float_fmt="{:,.1f}")
+        gx = int((dem_anom["是否贵细稀缺"] == "是").sum()) if "是否贵细稀缺" in dem_anom else 0
+        rep.insights([(
+            f"识别异常需求月 {len(dem_anom)} 个（贵细 {gx} 个）——超出趋势×季节基线的突增/突降。",
+            "突增核查是否赶工/囤货或录入错误；突降排查停产/替代；贵细异常联动备料与锁价（06/07）。",
+            "yellow" if gx else "info")])
+        rep.close_section()
+
     # 2 供应商评估分级
     rep.section("二、供应商综合评估与分级", "评分 = 履约40% + 质量40% + 价格稳定20%")
     grade = ev["供应商分级"].value_counts().reindex(["A", "B", "C", "D"]).fillna(0)
@@ -248,7 +341,7 @@ def build_report(ev, ms, anomaly, monthly, idx, anomaly_method):
     rep.appendix([
         ("数据来源", "采购订单明细表/入库质检表/应付账款明细表/供应商信息表/中药材主数据表/BOM配方表/中药材价格指数表 + 供应二部图"),
         ("口径", "综合评分=履约40%+质量40%+价格稳定20%；HHI 集中度；DPO 见月度应付周转；断供暴露经 BOM 折算至成品收入"),
-        ("方法", f"价格异常检测：{anomaly_method}；集团穿透按所属集团编号聚合识别真实集中度"),
+        ("方法", f"价格异常：订单级 {anomaly_method} + 月度多法对照({compare_method or '3σ'})取多法一致为高可信；需求异常=月采购量 STL 残差(算子D)；集团穿透按所属集团编号聚合识别真实集中度"),
     ])
     return rep
 
@@ -270,10 +363,12 @@ def main():
     sup_net, mat_net = supply_network(edges, mat)
     ev = ev.merge(sup_net.rename(columns={"node_id": "供应商编号"}), on="供应商编号", how="left")
 
-    print("[2/4] 中药材汇总 + 价格异常检测 ...")
+    print("[2/4] 中药材汇总 + 价格异常检测(三法对照) + 需求异常(STL) ...")
     ms = build_material_summary(po, qc, mat, idx)
     ms = ms.merge(mat_net.rename(columns={"node_id": "中药材编号"}), on="中药材编号", how="left")
     anomaly, anomaly_method, anomaly_rate = detect_price_anomaly(po, mat)
+    price_compare, compare_method, has_stl = anomaly_method_compare(po, mat)
+    dem_anom = demand_anomaly(po, mat)
 
     print("[3/4] 写结论 CSV ...")
     ev_cols = ["供应商编号", "供应商名称", "供应商类别", "所属集团编号", "综合评分", "供应商分级",
@@ -287,10 +382,19 @@ def main():
     save_output(ms[[c for c in ms_cols if c in ms.columns]].round(4), "purchase_material_summary.csv")
     save_output(anomaly.round(4), "purchase_price_anomaly.csv")
     save_output(monthly.round(4), "purchase_monthly_summary.csv")
+    if not price_compare.empty:
+        save_output(price_compare.round(4), "purchase_price_anomaly_compare.csv")
+    if not dem_anom.empty:
+        save_output(dem_anom.round(4), "purchase_demand_anomaly.csv")
 
     print("[4/4] 生成 HTML 报告 ...")
-    path = build_report(ev, ms, anomaly, monthly, idx, anomaly_method).save("purchase_report.html")
+    path = build_report(ev, ms, anomaly, monthly, idx, anomaly_method,
+                        price_compare, compare_method, dem_anom).save("purchase_report.html")
     print(f"  价格异常笔数={len(anomaly)}（占比{anomaly_rate:.2%}）；异常方法={anomaly_method}")
+    if not price_compare.empty:
+        hi = int((price_compare["命中方法数"] >= 2).sum())
+        print(f"  价格三法对照={compare_method}；月度异常点={len(price_compare)}，多法一致(高可信)={hi}")
+    print(f"  需求STL异常月={len(dem_anom)}{'（statsmodels缺失,已跳过）' if dem_anom.empty else ''}")
     print(f"  单点依赖药材={int((ms['单点依赖']=='是').sum())}；C/D级供应商={int(ev['供应商分级'].isin(['C','D']).sum())}")
     print(f"完成。报告：{path}")
 
