@@ -76,7 +76,9 @@ ar_modeling.py            坏账概率模型(RF/LGBM/规则回退) + 回款时�
 
 ## 7. 技术栈
 
-Python 3.10+ · pandas/numpy · scikit-learn / LightGBM（可选 XGBoost）· 时序 Prophet/LSTM/Transformer（规划）· 报告用 HTML（可配 Plotly）。新增重依赖前先确认是否已安装，需安装依赖写入'requirments.txt'，并保留无依赖时的回退路径。
+Python 3.10+ · pandas/numpy · scikit-learn / LightGBM（坏账主模型,强正则浅树+原生TreeSHAP）· 时序 = **逐序列多方法回测择优**（自实现趋势×季节 / statsmodels STL+ARIMA / Prophet，已落地于 07；LSTM/Transformer 仍规划）· 报告用 HTML（可配 Plotly）。新增重依赖前先确认是否已安装，需安装依赖写入 `requirements.txt`，并保留无依赖时的回退路径。
+
+> **运行环境**：项目用 **uv 的 `.venv`**（VS Code 内），**不是默认 shell 的 conda**。跑模块一律 `.venv/bin/python -m src.analysis.<module>`；conda base 缺 prophet/statsmodels。当前栈 pandas 3.0 / numpy 2.4 / sklearn 1.8 / lightgbm 4.6 / prophet 1.3 / statsmodels 0.14，全链路已验证跑通。
 
 ## 8. 路线图（粗）
 

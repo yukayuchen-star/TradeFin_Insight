@@ -100,27 +100,131 @@ def backtest_mape(y, dates, h=HORIZON, season=SEASON):
     return float(np.nanmean(np.abs((act - fc) / denom)) * 100)
 
 
-# ============ 1. 销售预测（总体 + 品类）============
+# ============ 多方法预测器（自实现 / STL+ARIMA / Prophet，按回测择优）============
+# 依赖探测：缺失则该方法自动从候选中移除（保留自实现兜底）。
+try:
+    import statsmodels  # noqa: F401
+    _HAS_STATSMODELS = True
+except Exception:
+    _HAS_STATSMODELS = False
+try:
+    import prophet  # noqa: F401
+    _HAS_PROPHET = True
+    import logging
+    for _lg in ("prophet", "cmdstanpy"):
+        logging.getLogger(_lg).setLevel(logging.ERROR)
+except Exception:
+    _HAS_PROPHET = False
+
+
+def _to_ts_index(dates):
+    return pd.PeriodIndex(dates, freq="M").to_timestamp()
+
+
+def _fc_self(y, dates, h, season):
+    """自实现 趋势×季节 乘法分解。返回 (点预测, 下界, 上界)。"""
+    _, fc, lo, hi, _, _ = decompose_forecast(y, dates, horizon=h, season=season)
+    return fc, lo, hi
+
+
+def _fc_stl(y, dates, h, season):
+    """statsmodels STL 分解 + 去季节序列 ARIMA 外推（STLForecast），80% 区间。"""
+    from statsmodels.tsa.forecasting.stl import STLForecast
+    from statsmodels.tsa.arima.model import ARIMA
+    y = np.asarray(y, float)
+    if len(y) < 2 * season:
+        raise ValueError("STL 需 ≥2 个季节周期")
+    s = pd.Series(y, index=_to_ts_index(dates))
+    stlf = STLForecast(s, ARIMA, model_kwargs=dict(order=(1, 1, 0)),
+                       period=season, robust=True).fit()
+    pred = stlf.get_prediction(start=len(s), end=len(s) + h - 1)
+    mean = np.asarray(pred.predicted_mean, float)
+    ci = np.asarray(pred.conf_int(alpha=0.2))   # 80% 双侧
+    return np.clip(mean, 0, None), np.clip(ci[:, 0], 0, None), ci[:, 1]
+
+
+def _fc_prophet(y, dates, h, season):
+    """Prophet：乘法年季节 + 趋势，interval_width=0.8。"""
+    from prophet import Prophet
+    y = np.asarray(y, float)
+    if len(y) < season + 3:
+        raise ValueError("Prophet 数据过短")
+    df = pd.DataFrame({"ds": _to_ts_index(dates), "y": y})
+    m = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False,
+                seasonality_mode="multiplicative", interval_width=0.8)
+    m.fit(df)
+    fut = m.make_future_dataframe(periods=h, freq="MS")
+    out = m.predict(fut).tail(h)
+    return (np.clip(out["yhat"].values, 0, None),
+            np.clip(out["yhat_lower"].values, 0, None), out["yhat_upper"].values)
+
+
+def _method_candidates():
+    c = {"自实现趋势×季节": _fc_self}
+    if _HAS_STATSMODELS:
+        c["STL+ARIMA"] = _fc_stl
+    if _HAS_PROPHET:
+        c["Prophet"] = _fc_prophet
+    return c
+
+
+def _bt_method(fn, y, dates, season, h=HORIZON):
+    """通用留出回测 MAPE（与 backtest_mape 同口径，但对任意方法）。"""
+    y = np.asarray(y, float)
+    if len(y) <= season + 2:
+        return np.nan
+    hh = min(h, max(2, len(y) - season - 1))
+    try:
+        fc, _, _ = fn(y[:-hh], dates[:-hh], hh, season)
+    except Exception:
+        return np.nan
+    act = y[-hh:]
+    denom = np.where(act == 0, np.nan, act)
+    return float(np.nanmean(np.abs((act - np.asarray(fc, float)[:hh]) / denom)) * 100)
+
+
+def forecast_series(y, dates, horizon=HORIZON, season=SEASON):
+    """对一条月度序列：各候选方法回测择优(MAPE 最低)，返回最优预测 + 比较信息。
+    返回 (fmonths, fc, lo, hi, 趋势斜率, 季节字典, 最优方法, {方法:MAPE})。
+    描述性的趋势斜率/季节指数取自自实现分解（刻画序列季节强度，与所选方法无关）。"""
+    fmonths, _, _, _, slope, seas = decompose_forecast(y, dates, horizon, season)
+    cands = _method_candidates()
+    mapes = {name: _bt_method(fn, y, dates, season) for name, fn in cands.items()}
+    valid = {k: v for k, v in mapes.items() if v == v}  # 去 NaN
+    # 择优：MAPE 最低；并列或全 NaN → 退自实现
+    best = min(valid, key=valid.get) if valid else "自实现趋势×季节"
+    try:
+        fc, lo, hi = cands[best](np.asarray(y, float), dates, horizon, season)
+    except Exception:
+        best = "自实现趋势×季节"
+        fc, lo, hi = _fc_self(np.asarray(y, float), dates, horizon, season)
+    return fmonths, np.asarray(fc, float), np.asarray(lo, float), np.asarray(hi, float), slope, seas, best, mapes
+
+
+# ============ 1. 销售预测（总体 + 品类，多方法回测择优）============
 def forecast_sales(sale):
-    rows = []
+    rows, compare = [], []
 
     def one(label, obj_type, d):
         d = d.sort_values("月份")
         y, mo = d["销售额"].values, list(d["月份"])
-        fm, fc, lo, hi, slope, seas = decompose_forecast(y, mo)
-        mape = backtest_mape(y, mo)
+        fm, fc, lo, hi, slope, seas, best, mapes = forecast_series(y, mo)
+        mape = mapes.get(best, np.nan)
         for i, m in enumerate(fm):
             rows.append({"对象类型": obj_type, "对象": label, "月份": m,
-                         "预测值": round(fc[i], 2), "下界": round(lo[i], 2), "上界": round(hi[i], 2),
-                         "趋势斜率": round(slope, 2), "季节指数": round(seas[int(m[5:7])], 3),
-                         "方法": "趋势×季节分解", "回测MAPE": round(mape, 2) if mape == mape else None})
+                         "预测值": round(float(fc[i]), 2), "下界": round(float(lo[i]), 2),
+                         "上界": round(float(hi[i]), 2), "趋势斜率": round(slope, 2),
+                         "季节指数": round(seas[int(m[5:7])], 3), "方法": best,
+                         "回测MAPE": round(mape, 2) if mape == mape else None})
+        compare.append({"对象类型": obj_type, "对象": label, "最优方法": best,
+                        **{f"MAPE_{k}": (round(v, 2) if v == v else None) for k, v in mapes.items()}})
 
     tot = sale.groupby("月份")["销售金额"].sum().reset_index(name="销售额")
     one("总体", "总体", tot)
     for cat, g in sale.groupby("功能类别"):
         cm = g.groupby("月份")["销售金额"].sum().reset_index(name="销售额")
         one(cat, "品类", cm)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), pd.DataFrame(compare)
 
 
 # ============ 2. 药材采购需求（销售预测×BOM折算 + 校准）============
@@ -359,25 +463,27 @@ def make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta):
 
 
 # ============ 报告 ============
-def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale):
+def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale, fc_compare=None):
     rep = Report("预测与预警引擎报告", f"达仁堂 · 预测未来 {HORIZON} 月 · 至 {C.T0}")
     tot = fc_sales[fc_sales["对象类型"] == "总体"]
     ins = make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta)
     n_red = int((alerts["级别"] == "🔴红").sum()) if not alerts.empty else 0
     n_gap = int((fc_cash['是否缺口']=='是').sum())
     mape = tot['回测MAPE'].dropna().iloc[0] if tot['回测MAPE'].notna().any() else float('nan')
+    best_tot = tot['方法'].iloc[0] if len(tot) else "—"
     rep.kpi_cards([
         {"label": f"未来{HORIZON}月销售预测(元)", "value": f"{tot['预测值'].sum():,.0f}"},
         {"label": "销售回测MAPE", "value": f"{mape:.1f}%" if mape == mape else "—",
          "level": "green" if mape < 20 else "yellow"},
+        {"label": "总体最优方法", "value": best_tot},
         {"label": "现金缺口月", "value": f"{n_gap}", "level": "red" if n_gap > 2 else "green"},
-        {"label": "预警总数", "value": f"{len(alerts)}"},
         {"label": "🔴红色预警", "value": f"{n_red}", "level": "red" if n_red > 0 else "green"},
     ])
     rep.exec_summary([t[0] for t in ins[:4]])
 
     # 1 销售预测
-    rep.section("一、销售额预测（趋势×季节分解 + 80% 区间）")
+    rep.section("一、销售额预测（多方法回测择优 + 80% 区间）",
+                f"总体序列最优方法：{best_tot}（回测 MAPE {mape:.1f}%）。")
     hist = sale.groupby("月份")["销售金额"].sum().reset_index()
     fig, ax = plt.subplots(figsize=(9, 3.2))
     ax.plot(hist["月份"], hist["销售金额"], color="#2c7be5", label="历史")
@@ -388,6 +494,17 @@ def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale):
     ax.legend(fontsize=8)
     rep.chart(fig, "历史与未来销售额（含冬季旺季季节性）。")
     rep.close_section()
+
+    # 1b 各法回测对比（按回测说话）
+    if fc_compare is not None and not fc_compare.empty:
+        rep.section("一·补、预测方法回测对比（MAPE 越低越好 → 逐序列择优）",
+                    "对每条序列把 自实现/STL+ARIMA/Prophet 各做留出回测，自动选 MAPE 最低者；某法缺库或拟合失败则跳过。")
+        mcols = [c for c in fc_compare.columns if c.startswith("MAPE_")]
+        show = fc_compare[["对象类型", "对象", "最优方法"] + mcols].copy()
+        rep.table(show, max_rows=20, float_fmt="{:,.2f}")
+        won = fc_compare["最优方法"].value_counts()
+        rep.paragraph("各序列最优方法分布：" + "、".join(f"{k} {v} 条" for k, v in won.items()) + "。")
+        rep.close_section()
 
     # 2 品类预测
     rep.section("二、分品类销售预测（未来合计）")
@@ -435,10 +552,11 @@ def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale):
     rep.section("七、预测可信度与行动建议")
     rep.insights(ins)
     rep.close_section()
+    avail = "自实现趋势×季节" + ("、STL+ARIMA" if _HAS_STATSMODELS else "") + ("、Prophet" if _HAS_PROPHET else "")
     rep.appendix([
         ("数据来源", "各域明细/汇总 + 02–06 结论 CSV + 图谱；特征严格时间隔离防泄漏（PRD 09）"),
-        ("口径", f"销售预测=趋势×季节(乘法)分解，{SEASON}月周期、80%区间(z={Z80})；需求经 BOM 折算+校准系数 k；现金流按 DSO/DPO 滞后；预警阈值见 ALERT_CFG（可配置）"),
-        ("模型与回测", f"Prophet/statsmodels 缺失→自实现分解兜底；留出窗回测 MAPE（销售总体 {mape:.1f}%）；坏账概率与解释同源 05；预警规则×模型双层去重分级"),
+        ("口径", f"销售预测=逐序列多方法回测择优（候选：{avail}），{SEASON}月周期、80%区间；需求经 BOM 折算+校准系数 k；现金流由总体最优销售预测按 DSO/DPO 滞后推演；预警阈值见 ALERT_CFG（可配置）"),
+        ("模型与回测", f"留出窗回测 MAPE 自动择优、缺库/拟合失败逐法降级、最终退自实现分解兜底（销售总体最优={best_tot}，MAPE {mape:.1f}%）；坏账概率与解释同源 05；预警规则×模型双层去重分级"),
     ])
     return rep
 
@@ -459,8 +577,8 @@ def main():
     price_anom = load_output("purchase_price_anomaly")
     expo = load_output("cross_supply_exposure")
 
-    print("[1/4] 销售预测 + 药材需求(BOM折算) ...")
-    fc_sales = forecast_sales(sale)
+    print("[1/4] 销售预测(多方法回测择优) + 药材需求(BOM折算) ...")
+    fc_sales, fc_compare = forecast_sales(sale)
     fc_demand = forecast_demand(sale, bom, feed, matmaster)
 
     print("[2/4] 现金流预测 + CLV ...")
@@ -475,15 +593,20 @@ def main():
     save_output(clv[["客户编号", "客户名称", "客户类型", "年化毛利", "留存系数", "CLV", "CLV分层"]].round(2),
                 "forecast_clv.csv")
     save_output(alerts, "alert_list.csv")
+    save_output(fc_compare, "forecast_method_compare.csv")
 
     print("[4/4] 生成 HTML 报告 ...")
-    path = build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale).save("forecast_alert_report.html")
+    path = build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale, fc_compare).save("forecast_alert_report.html")
 
     # 自检
     tot = fc_sales[fc_sales["对象类型"] == "总体"]
     mape = tot["回测MAPE"].dropna().iloc[0] if tot["回测MAPE"].notna().any() else float("nan")
+    best = tot["方法"].iloc[0] if len(tot) else "—"
     # BOM 折算自洽：校准后未来药材需求 vs 历史月均（量级一致性）
-    print(f"  销售回测 MAPE={mape:.1f}% {'✅' if mape < 25 else '⚠️'}")
+    print(f"  销售总体最优方法={best}, 回测 MAPE={mape:.1f}% {'✅' if mape < 25 else '⚠️'}")
+    won = fc_compare["最优方法"].value_counts().to_dict()
+    print(f"  各序列择优分布={won}")
+    print(f"  可用预测方法: 自实现" + ("+STL+ARIMA" if _HAS_STATSMODELS else "") + ("+Prophet" if _HAS_PROPHET else ""))
     print(f"  药材需求覆盖={fc_demand['中药材编号'].nunique()}味, 现金缺口月={int((fc_cash['是否缺口']=='是').sum())}")
     if not alerts.empty:
         print(f"  预警={len(alerts)}条 覆盖{alerts['预警类型'].nunique()}/8类 "
