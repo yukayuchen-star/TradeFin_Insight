@@ -150,12 +150,18 @@ def _fc_prophet(y, dates, h, season):
     if len(y) < season + 3:
         raise ValueError("Prophet 数据过短")
     df = pd.DataFrame({"ds": _to_ts_index(dates), "y": y})
-    np.random.seed(C.SEED)   # 固定 Prophet 不确定区间的后验采样，保证可复现
-    m = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False,
-                seasonality_mode="multiplicative", interval_width=0.8)
-    m.fit(df)
-    fut = m.make_future_dataframe(periods=h, freq="MS")
-    out = m.predict(fut).tail(h)
+    # Prophet 不确定区间走 np.random 全局 RNG：快照→定种→预测→finally 还原，
+    # 既保证可复现，又不污染同进程后续依赖 np.random 的代码（避免全局副作用）。
+    _rng_state = np.random.get_state()
+    try:
+        np.random.seed(C.SEED)
+        m = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False,
+                    seasonality_mode="multiplicative", interval_width=0.8)
+        m.fit(df)
+        fut = m.make_future_dataframe(periods=h, freq="MS")
+        out = m.predict(fut).tail(h)
+    finally:
+        np.random.set_state(_rng_state)
     return (np.clip(out["yhat"].values, 0, None),
             np.clip(out["yhat_lower"].values, 0, None), out["yhat_upper"].values)
 
@@ -186,8 +192,9 @@ def _bt_method(fn, y, dates, season, h=HORIZON):
 
 def forecast_series(y, dates, horizon=HORIZON, season=SEASON):
     """对一条月度序列：各候选方法回测择优(MAPE 最低)，返回最优预测 + 比较信息。
-    返回 (fmonths, fc, lo, hi, 趋势斜率, 季节字典, 最优方法, {方法:MAPE})。
-    描述性的趋势斜率/季节指数取自自实现分解（刻画序列季节强度，与所选方法无关）。"""
+    返回 (fmonths, fc, lo, hi, 序列趋势斜率, 序列季节字典, 最优方法, {方法:MAPE})。
+    注意：趋势斜率/季节指数是对**历史序列本身**的经验分解诊断（刻画序列季节强度），
+    描述的是序列、不是所选预测方法的内部成分——故输出列名带「序列」前缀以免与方法混淆。"""
     fmonths, _, _, _, slope, seas = decompose_forecast(y, dates, horizon, season)
     cands = _method_candidates()
     mapes = {name: _bt_method(fn, y, dates, season) for name, fn in cands.items()}
@@ -214,8 +221,8 @@ def forecast_sales(sale):
         for i, m in enumerate(fm):
             rows.append({"对象类型": obj_type, "对象": label, "月份": m,
                          "预测值": round(float(fc[i]), 2), "下界": round(float(lo[i]), 2),
-                         "上界": round(float(hi[i]), 2), "趋势斜率": round(slope, 2),
-                         "季节指数": round(seas[int(m[5:7])], 3), "方法": best,
+                         "上界": round(float(hi[i]), 2), "序列趋势斜率": round(slope, 2),
+                         "序列季节指数": round(seas[int(m[5:7])], 3), "方法": best,
                          "回测MAPE": round(mape, 2) if mape == mape else None})
         compare.append({"对象类型": obj_type, "对象": label, "最优方法": best,
                         **{f"MAPE_{k}": (round(v, 2) if v == v else None) for k, v in mapes.items()}})
@@ -434,7 +441,7 @@ def make_insights(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta):
     mape = tot["回测MAPE"].dropna().iloc[0] if tot["回测MAPE"].notna().any() else float("nan")
     nxt = tot["预测值"].sum()
     peak = tot.loc[tot["预测值"].idxmax()]
-    ins.append((f"未来 {HORIZON} 月销售额预测合计 {nxt:,.0f} 元，峰值 {peak['月份']}（季节指数 {peak['季节指数']:.2f}，冬季旺季），"
+    ins.append((f"未来 {HORIZON} 月销售额预测合计 {nxt:,.0f} 元，峰值 {peak['月份']}（序列季节指数 {peak['序列季节指数']:.2f}，冬季旺季），"
                 f"回测 MAPE {mape:.1f}%。",
                 "据预测提前向采购/生产下达旺季备料（联动 03/06）。",
                 "green" if mape < 20 else "yellow"))
@@ -556,7 +563,7 @@ def build_report(fc_sales, fc_demand, fc_cash, clv, alerts, cash_meta, sale, fc_
     avail = "自实现趋势×季节" + ("、STL+ARIMA" if _HAS_STATSMODELS else "") + ("、Prophet" if _HAS_PROPHET else "")
     rep.appendix([
         ("数据来源", "各域明细/汇总 + 02–06 结论 CSV + 图谱；特征严格时间隔离防泄漏（PRD 09）"),
-        ("口径", f"销售预测=逐序列多方法回测择优（候选：{avail}），{SEASON}月周期、80%区间；需求经 BOM 折算+校准系数 k；现金流由总体最优销售预测按 DSO/DPO 滞后推演；预警阈值见 ALERT_CFG（可配置）"),
+        ("口径", f"销售预测=逐序列多方法回测择优（候选：{avail}），{SEASON}月周期、80%区间；CSV 中「序列趋势斜率/序列季节指数」是对历史序列本身的经验分解诊断（描述序列季节强度，非所选方法的内部成分）；需求经 BOM 折算+校准系数 k；现金流由总体最优销售预测按 DSO/DPO 滞后推演；预警阈值见 ALERT_CFG（可配置）"),
         ("模型与回测", f"留出窗回测 MAPE 自动择优、缺库/拟合失败逐法降级、最终退自实现分解兜底（销售总体最优={best_tot}，MAPE {mape:.1f}%）；坏账概率与解释同源 05；预警规则×模型双层去重分级"),
     ])
     return rep

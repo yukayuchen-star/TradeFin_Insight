@@ -187,74 +187,77 @@ def train_bad_debt_model(ar, feat):
     contrib = None
 
     import warnings
-    warnings.simplefilter("ignore")  # 拟分离致系数偏大等非致命数值告警
-    try:
-        from sklearn.model_selection import train_test_split
-        from sklearn.metrics import roc_auc_score
-        if y.sum() < 10:
-            raise ValueError("正例过少")
-        # 一次性索引切分：LGBM 与逻辑回归在同一 holdout 上可比
-        idx_tr, idx_te = train_test_split(np.arange(len(y)), test_size=0.3,
-                                          random_state=C.SEED, stratify=y)
-        ytr, yte = y.iloc[idx_tr], y.iloc[idx_te]
-        prob_raw = None
-
-        # —— 主模型：LightGBM + 原生 TreeSHAP（树模型尺度无关，直接用原始 X）——
-        used_lgbm = False
+    # 局部抑制拟分离致系数偏大等非致命数值告警；catch_warnings 退出即恢复，
+    # 不污染同进程后续模块（pipeline 单进程跑 06/07 的真实告警仍可见）。
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
         try:
-            import lightgbm as lgb
-            # 强正则浅树：观测标签是含噪代理，默认深树会过拟合噪声（真值 AUC 反降）；
-            # 浅树(max_depth=2)+大叶最小样本+L2 正则在 holdout 与真值 AUC 上同时优于逻辑回归。
-            gbm = lgb.LGBMClassifier(n_estimators=120, learning_rate=0.03, num_leaves=4,
-                                     max_depth=2, min_child_samples=120, reg_lambda=10.0,
-                                     random_state=C.SEED, verbose=-1, class_weight="balanced")
-            gbm.fit(X.iloc[idx_tr], ytr)
-            meta["AUC_holdout"] = float(roc_auc_score(yte, gbm.predict_proba(X.iloc[idx_te])[:, 1]))
-            meta["方法"] = "LightGBM(class_weight=balanced)+原生TreeSHAP"
-            meta["解释口径"] = "TreeSHAP 贡献(对数几率)"
-            prob_raw = gbm.predict_proba(X)[:, 1]
-            # 原生 TreeSHAP 逐发票贡献（无需 shap 包）：末列为 bias，丢弃
-            sv = np.asarray(gbm.predict(X, pred_contrib=True))[:, :len(X_cols)]
-            contrib = pd.DataFrame(sv, columns=X_cols, index=inv.index)
-            importance = pd.DataFrame({"特征": X_cols, "系数": contrib.mean().values,
-                                       "重要性": contrib.abs().mean().values}).sort_values("重要性", ascending=False)
-            used_lgbm = True
-        except Exception:
+            from sklearn.model_selection import train_test_split
+            from sklearn.metrics import roc_auc_score
+            if y.sum() < 10:
+                raise ValueError("正例过少")
+            # 一次性索引切分：LGBM 与逻辑回归在同一 holdout 上可比
+            idx_tr, idx_te = train_test_split(np.arange(len(y)), test_size=0.3,
+                                              random_state=C.SEED, stratify=y)
+            ytr, yte = y.iloc[idx_tr], y.iloc[idx_te]
+            prob_raw = None
+
+            # —— 主模型：LightGBM + 原生 TreeSHAP（树模型尺度无关，直接用原始 X）——
             used_lgbm = False
+            try:
+                import lightgbm as lgb
+                # 强正则浅树：观测标签是含噪代理，默认深树会过拟合噪声（真值 AUC 反降）；
+                # 浅树(max_depth=2)+大叶最小样本+L2 正则在 holdout 与真值 AUC 上同时优于逻辑回归。
+                gbm = lgb.LGBMClassifier(n_estimators=120, learning_rate=0.03, num_leaves=4,
+                                         max_depth=2, min_child_samples=120, reg_lambda=10.0,
+                                         random_state=C.SEED, verbose=-1, class_weight="balanced")
+                gbm.fit(X.iloc[idx_tr], ytr)
+                meta["AUC_holdout"] = float(roc_auc_score(yte, gbm.predict_proba(X.iloc[idx_te])[:, 1]))
+                meta["方法"] = "LightGBM(class_weight=balanced)+原生TreeSHAP"
+                meta["解释口径"] = "TreeSHAP 贡献(对数几率)"
+                prob_raw = gbm.predict_proba(X)[:, 1]
+                # 原生 TreeSHAP 逐发票贡献（无需 shap 包）：末列为 bias，丢弃
+                sv = np.asarray(gbm.predict(X, pred_contrib=True))[:, :len(X_cols)]
+                contrib = pd.DataFrame(sv, columns=X_cols, index=inv.index)
+                importance = pd.DataFrame({"特征": X_cols, "系数": contrib.mean().values,
+                                           "重要性": contrib.abs().mean().values}).sort_values("重要性", ascending=False)
+                used_lgbm = True
+            except Exception:
+                used_lgbm = False
 
-        # —— 逻辑回归：LGBM 可用时作交叉验证；不可用时降为主模型 + 系数解释 ——
-        try:
-            from sklearn.linear_model import LogisticRegression
-            from sklearn.preprocessing import StandardScaler
-            Xs = StandardScaler().fit_transform(X)
-            lr = LogisticRegression(max_iter=1000, class_weight="balanced", C=0.5).fit(Xs[idx_tr], ytr)
-            auc_lr = float(roc_auc_score(yte, lr.predict_proba(Xs[idx_te])[:, 1]))
-            if used_lgbm:
-                meta["AUC_logit"] = auc_lr   # 交叉验证参考
-            else:
-                meta["AUC_holdout"] = auc_lr
-                meta["方法"] = "逻辑回归(class_weight=balanced)"
-                meta["解释口径"] = "逻辑回归系数贡献(SHAP 替代)"
-                prob_raw = lr.predict_proba(Xs)[:, 1]
-                importance = pd.DataFrame({"特征": X_cols, "系数": lr.coef_[0],
-                                           "重要性": np.abs(lr.coef_[0])}).sort_values("重要性", ascending=False)
-                contrib = pd.DataFrame(Xs * lr.coef_[0], columns=X_cols, index=inv.index)
-        except Exception:
-            if not used_lgbm:
-                raise
+            # —— 逻辑回归：LGBM 可用时作交叉验证；不可用时降为主模型 + 系数解释 ——
+            try:
+                from sklearn.linear_model import LogisticRegression
+                from sklearn.preprocessing import StandardScaler
+                Xs = StandardScaler().fit_transform(X)
+                lr = LogisticRegression(max_iter=1000, class_weight="balanced", C=0.5).fit(Xs[idx_tr], ytr)
+                auc_lr = float(roc_auc_score(yte, lr.predict_proba(Xs[idx_te])[:, 1]))
+                if used_lgbm:
+                    meta["AUC_logit"] = auc_lr   # 交叉验证参考
+                else:
+                    meta["AUC_holdout"] = auc_lr
+                    meta["方法"] = "逻辑回归(class_weight=balanced)"
+                    meta["解释口径"] = "逻辑回归系数贡献(SHAP 替代)"
+                    prob_raw = lr.predict_proba(Xs)[:, 1]
+                    importance = pd.DataFrame({"特征": X_cols, "系数": lr.coef_[0],
+                                               "重要性": np.abs(lr.coef_[0])}).sort_values("重要性", ascending=False)
+                    contrib = pd.DataFrame(Xs * lr.coef_[0], columns=X_cols, index=inv.index)
+            except Exception:
+                if not used_lgbm:
+                    raise
 
-        prob = prob_raw
-        # 概率校准（保序回归）
-        try:
-            from sklearn.isotonic import IsotonicRegression
-            iso = IsotonicRegression(out_of_bounds="clip").fit(prob, y)
-            prob = iso.predict(prob)
-            meta["校准"] = "isotonic"
-        except Exception:
-            pass
-    except Exception as e:
-        prob, m2 = _rule_score(X, X_cols)
-        meta.update(m2); meta["降级原因"] = str(e)
+            prob = prob_raw
+            # 概率校准（保序回归）
+            try:
+                from sklearn.isotonic import IsotonicRegression
+                iso = IsotonicRegression(out_of_bounds="clip").fit(prob, y)
+                prob = iso.predict(prob)
+                meta["校准"] = "isotonic"
+            except Exception:
+                pass
+        except Exception as e:
+            prob, m2 = _rule_score(X, X_cols)
+            meta.update(m2); meta["降级原因"] = str(e)
 
     inv = inv.assign(_prob=prob)
     # 客户级概率：按发票金额加权聚合
