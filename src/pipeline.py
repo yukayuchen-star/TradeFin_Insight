@@ -50,8 +50,13 @@ def run(no_sim=False, only=None, keep_going=False):
     print("=" * 64)
 
     results, t_all = [], time.time()
+    had_failure = False
     for code, name, mod, fn in steps:
         print(f"\n▶ [{code}] {name} …")
+        # --keep-going 下前序已失败：本步经 load_output 读到的可能是上一轮的陈旧 outputs/，
+        # 结果未必反映本次数据（06/07/overview 尤甚）——醒目警示，别静默混数据。
+        if had_failure:
+            print(f"  ⚠️  前序有步骤失败，[{code}] 可能消费上一轮的陈旧 outputs/，结果未必反映本次数据。")
         t0 = time.time()
         try:
             getattr(importlib.import_module(mod), fn)()
@@ -63,6 +68,7 @@ def run(no_sim=False, only=None, keep_going=False):
         except Exception as e:
             dt = time.time() - t0
             results.append((code, name, "❌", dt, str(e)))
+            had_failure = True
             print(f"  ❌ [{code}] 失败（{dt:.1f}s）：{e}")
             traceback.print_exc()
             if not keep_going:

@@ -170,6 +170,7 @@ def anomaly_method_compare(po, mat):
     # 方法C：IsolationForest（价格z + 环比）
     panel["环比"] = panel.groupby("中药材编号")["月均价"].pct_change().round(4)
     panel["命中_IForest"] = False
+    has_iforest = False
     try:
         from sklearn.ensemble import IsolationForest
         feats = panel[["价格z", "环比"]].replace([np.inf, -np.inf], np.nan).fillna(0).values
@@ -177,6 +178,7 @@ def anomaly_method_compare(po, mat):
         panel["IForest分"] = (-iso.score_samples(feats)).round(3)
         thr = np.quantile(panel["IForest分"], 0.95)
         panel["命中_IForest"] = panel["IForest分"] >= thr
+        has_iforest = True
     except Exception:
         panel["IForest分"] = np.nan
     # 汇总命中
@@ -190,7 +192,7 @@ def anomaly_method_compare(po, mat):
         ["命中方法数", "价格z"], ascending=[False, False], key=lambda s: s.abs() if s.name == "价格z" else s)
     cols = ["中药材编号", "中药材名称", "是否贵细稀缺", "月份", "月均价", "价格z", "残差z",
             "IForest分", "环比", "命中方法", "命中方法数", "可信度"]
-    method_txt = "3σ" + ("＋STL残差" if has_stl else "") + ("＋IsolationForest" if "IForest分" in panel else "")
+    method_txt = "3σ" + ("＋STL残差" if has_stl else "") + ("＋IsolationForest" if has_iforest else "")
     return out[[c for c in cols if c in out.columns]], method_txt, has_stl
 
 

@@ -121,14 +121,20 @@ def stl_decompose(y, dates, period=12, robust=True):
     except Exception:
         return None, {}
     ys = pd.to_numeric(pd.Series(list(y)), errors="coerce").astype(float)
-    if ys.notna().sum() < 2 * period:
+    if ys.notna().sum() < 2 * period:   # 需≥2 周期的真实数据
         return None, {}
-    idx = pd.PeriodIndex(list(dates), freq="M").to_timestamp()
-    s = pd.Series(ys.values, index=idx).interpolate().bfill().ffill()
+    # reindex 到连续月区间：缺月若不补会让 period 季节网格错位（把非相邻月当相邻）。
+    months = pd.PeriodIndex(list(dates), freq="M")
+    full = pd.period_range(months.min(), months.max(), freq="M")
+    s = (pd.Series(ys.values, index=months.to_timestamp())
+         .reindex(full.to_timestamp()).interpolate().bfill().ffill())
     res = STL(s, period=period, robust=robust).fit()
-    comp = pd.DataFrame({"月份": list(dates), "原值": s.values,
-                         "趋势": res.trend.values, "季节": res.seasonal.values,
-                         "残差": res.resid.values})
+    comp_full = pd.DataFrame({"月份": [str(p) for p in full], "原值": s.values,
+                              "趋势": res.trend.values, "季节": res.seasonal.values,
+                              "残差": res.resid.values})
+    # 只返回原始输入月份的行：为修复网格而填充的缺月不外泄（避免下游对填充月误报异常）。
+    keep = {str(p) for p in months}
+    comp = comp_full[comp_full["月份"].isin(keep)].reset_index(drop=True)
     tot_sd = float(s.std()) or 1.0
     meta = {"季节强度": round(float(res.seasonal.std()) / tot_sd, 3),
             "残差强度": round(float(res.resid.std()) / tot_sd, 3),

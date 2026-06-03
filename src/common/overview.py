@@ -120,9 +120,8 @@ def build_overview():
     rows = []
     for f in files:
         try:
-            df = pd.read_csv(f, encoding=C.ENCODING, nrows=0)
-            ncol = len(df.columns)
-            nrow = sum(1 for _ in open(f, encoding=C.ENCODING)) - 1
+            df = pd.read_csv(f, encoding=C.ENCODING)   # 单次读取；shape 正确计数(物理行计数会被引号内换行多计)
+            nrow, ncol = df.shape
         except Exception:
             ncol = nrow = 0
         rows.append({"数据集": f.name, "行数": nrow, "列数": ncol})

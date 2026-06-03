@@ -89,17 +89,6 @@ def decompose_forecast(y, dates, horizon=HORIZON, season=SEASON, z=Z80):
     return fmonths, fcast, np.clip(fcast - z * sigma, 0, None), fcast + z * sigma, float(coef[0]), seas
 
 
-def backtest_mape(y, dates, h=HORIZON, season=SEASON):
-    y = np.asarray(y, float)
-    if len(y) <= season + 2:
-        return np.nan
-    h = min(h, max(2, len(y) - season - 1))
-    _, fc, _, _, _, _ = decompose_forecast(y[:-h], dates[:-h], horizon=h, season=season)
-    act = y[-h:]
-    denom = np.where(act == 0, np.nan, act)
-    return float(np.nanmean(np.abs((act - fc) / denom)) * 100)
-
-
 # ============ 多方法预测器（自实现 / STL+ARIMA / Prophet，按回测择优）============
 # 依赖探测：缺失则该方法自动从候选中移除（保留自实现兜底）。
 try:
@@ -176,7 +165,7 @@ def _method_candidates():
 
 
 def _bt_method(fn, y, dates, season, h=HORIZON):
-    """通用留出回测 MAPE（与 backtest_mape 同口径，但对任意方法）。"""
+    """通用留出回测 MAPE：取序列末 h 个月做留出，对任意预测方法 fn 计算 MAPE。"""
     y = np.asarray(y, float)
     if len(y) <= season + 2:
         return np.nan

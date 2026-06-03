@@ -218,6 +218,10 @@ def train_bad_debt_model(ar, feat):
                 prob_raw = gbm.predict_proba(X)[:, 1]
                 # 原生 TreeSHAP 逐发票贡献（无需 shap 包）：末列为 bias，丢弃
                 sv = np.asarray(gbm.predict(X, pred_contrib=True))[:, :len(X_cols)]
+                # 退化保护：浅树在小样本上可能零分裂→贡献近乎全 0→无解释力；
+                # 此时 raise 落入下方 except，used_lgbm 保持 False，由逻辑回归接管主模型与解释。
+                if float(np.abs(sv).max()) < 1e-9:
+                    raise ValueError("LightGBM 退化(零分裂,无 TreeSHAP 解释力)")
                 contrib = pd.DataFrame(sv, columns=X_cols, index=inv.index)
                 importance = pd.DataFrame({"特征": X_cols, "系数": contrib.mean().values,
                                            "重要性": contrib.abs().mean().values}).sort_values("重要性", ascending=False)
