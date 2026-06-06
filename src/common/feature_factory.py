@@ -125,9 +125,11 @@ def stl_decompose(y, dates, period=12, robust=True):
         return None, {}
     # reindex 到连续月区间：缺月若不补会让 period 季节网格错位（把非相邻月当相邻）。
     months = pd.PeriodIndex(list(dates), freq="M")
+    s0 = pd.Series(ys.values, index=months.to_timestamp())
+    if months.has_duplicates:   # 重复月份取均值，避免 reindex 在重复标签上报错（可复用算子需对任意面板健壮）
+        s0 = s0.groupby(level=0).mean()
     full = pd.period_range(months.min(), months.max(), freq="M")
-    s = (pd.Series(ys.values, index=months.to_timestamp())
-         .reindex(full.to_timestamp()).interpolate().bfill().ffill())
+    s = s0.reindex(full.to_timestamp()).interpolate().bfill().ffill()
     res = STL(s, period=period, robust=robust).fit()
     comp_full = pd.DataFrame({"月份": [str(p) for p in full], "原值": s.values,
                               "趋势": res.trend.values, "季节": res.seasonal.values,
