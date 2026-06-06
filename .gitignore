@@ -8,6 +8,8 @@ __pycache__/
 # 工具中间产物
 graphify-out/
 .graphify*
+# Claude Code /export 对话导出（根目录 日期前缀 .txt）
+/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.txt
 # 虚拟环境
 .venv/
 venv/
