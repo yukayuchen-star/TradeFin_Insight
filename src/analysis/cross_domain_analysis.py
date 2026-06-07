@@ -26,10 +26,26 @@ from ..common.report import Report
 # 相对偏离判异常：显著低于常态=缺料风险、显著高于=积压。
 SHORTAGE_REL, OVERSTOCK_REL = 0.70, 2.0
 CAPITAL_COST_RATE = 0.08   # 年化资金成本(中小制造企业融资近似)，用于应收资金占用成本/账期折扣权衡
+# —— 政策阈值集中配置(避免散落各函数+报告文案致漂移) ——
+EXTEND_DAYS = 15           # 非关键供应商可争取延长账期谈判上限(天)，用于现金释放上限估算
+LATE_PAY_DAYS = 7          # 我方付款延迟>此天数 = 显著逾期付(关系/罚息风险)
+EROSION_WARN = 0.30        # 风险调整后毛利侵蚀比例≥此 = 明显侵蚀
+AR_RELEASE_Q = 0.70        # 应收「提速释放现金」高释放分位(对>0者取)
+EXPO_HI_Q = 0.80           # 断供收入暴露 高暴露分位(对>0者取)
+ASSUMED_DISCOUNT, DISCOUNT_DAYS = 0.02, 10   # 早付折扣参数化假设(2/10 net)，数据无真实条款
 
 
 def _num(s):
     return pd.to_numeric(s, errors="coerce")
+
+
+def _pos_quantile_flag(s, q):
+    """对>0的值取分位作阈值，标记 >=阈值 的元素。全为0/空→全 False。
+    专治零膨胀列(断供暴露/提速释放现金多为0)直接 quantile(q)=0 致 >=0 命中全体的陷阱。"""
+    s = _num(s)
+    pos = s[s > 0]
+    thr = pos.quantile(q) if len(pos) else float("inf")
+    return s >= thr
 
 
 def load_output(name):
@@ -162,9 +178,8 @@ def build_ar_policy(cvr, risk_score, sales_profile):
          "预付/现结/要担保·停赊销·专人催收"],
         default="标准账期")
     # 催收优先级：P1=释放大(Top30%)×高风险×回收差(真正优先);P2=释放大 或 (高风险×回收差);P3=其余
-    # 释放大=对「有超期占用者」取 Top30%（多数客户无超期→释放为0，避免 q70=0 误判全体为大）
-    _posr = m["提速释放现金"][m["提速释放现金"] > 0]
-    rel_hi = m["提速释放现金"] >= (_posr.quantile(0.7) if len(_posr) else float("inf"))
+    # 释放大=对「有超期占用者」取高分位(_pos_quantile_flag 防零膨胀致全体命中)
+    rel_hi = _pos_quantile_flag(m["提速释放现金"], AR_RELEASE_Q)
     m["催收优先级"] = np.where(rel_hi & risk_hi & rec_lo, "P1",
                           np.where(rel_hi | (risk_hi & rec_lo), "P2", "P3"))
     return m.sort_values("提速释放现金", ascending=False)
@@ -194,7 +209,7 @@ def build_risk_adjusted_margin(cvr, sales_profile, capital_cost_rate=CAPITAL_COS
                                 np.nan)
     er = out["毛利侵蚀比例"]
     out["账面真实性"] = np.select(
-        [(out["年化毛利"] > 0) & (out["风险调整年贡献"] <= 0), er >= 0.3],
+        [(out["年化毛利"] > 0) & (out["风险调整年贡献"] <= 0), er >= EROSION_WARN],
         ["账面高估(警示)", "明显侵蚀"], default="稳健")
     return out
 
@@ -213,8 +228,10 @@ def build_segment_category_matrix(sale, ar):
         发票金额合计=("发票金额", "sum"), 已回款合计=("已回款金额", "sum")).reset_index()
     r["回款率"] = (r["已回款合计"] / r["发票金额合计"].where(r["发票金额合计"] > 0, np.nan)).round(4)
     m = g.merge(r, on=keys, how="outer")
-    gm_med = m["毛利率"].median(skipna=True); od_med = m["平均逾期天数"].median(skipna=True)
-    hi_gm = (m["毛利率"] >= gm_med); fast = (m["平均逾期天数"] <= od_med)
+    # 阈值用「组合整体」基准(销量/发票加权)而非各格无权重中位数——否则小众格会左右大格的高低判定。
+    gm_ref = _num(sale["毛利"]).sum() / max(_num(sale["销售金额"]).sum(), 1e-9)   # 组合整体毛利率
+    od_ref = _num(ar["逾期天数"]).mean()                                          # 组合整体平均逾期天数(发票级)
+    hi_gm = (m["毛利率"] >= gm_ref); fast = (m["平均逾期天数"] <= od_ref)
     m["综合评级"] = np.select(
         [m["毛利率"].isna() | m["平均逾期天数"].isna(),
          hi_gm & fast, hi_gm & ~fast, ~hi_gm & fast],
@@ -310,9 +327,6 @@ def build_ccc_synergy(sale, collect, risk_score):
 
 
 # ============ 新增主题：供应商应付政策（能晚付不早付，受断供风险护栏）============
-EXTEND_DAYS = 15   # 对非关键供应商可争取延长账期的谈判上限（天），用于现金释放上限估算
-
-
 def build_ap_policy(supplier_eval, period_months=12):
     """采购×财务×风险交叉：诊断付款时机(早付/逾期付)，评估可延付空间(独家/高断供为护栏)，
     量化「晚付不早付」可释放现金。复用 03 供应商评估结论，不重算。"""
@@ -329,17 +343,12 @@ def build_ap_policy(supplier_eval, period_months=12):
     日均应付 = s["采购额"] / (年数 * 365)
     d = s["我方付款延迟均值"]
     # 付款时机：付款延迟天数 = 实际付款−到期日（>0=逾期付，<0=提前付）
-    s["付款时机"] = np.select([d < 0, d > 7], ["提前付(现金机会损失)", "显著逾期付(关系/罚息风险)"],
+    s["付款时机"] = np.select([d < 0, d > LATE_PAY_DAYS], ["提前付(现金机会损失)", "显著逾期付(关系/罚息风险)"],
                              default="按期付(轻微延迟)")
     # 护栏：独家 / 高断供暴露 / 风险等级高 → 保关系优先付，勿为省息拖延
     sole = s["是否独家稀缺供应"].astype(str).eq("是") if "是否独家稀缺供应" in s else pd.Series(False, index=s.index)
-    # 断供暴露多为 0(仅单点供应商>0)，故对「有暴露者」取 Top20% 为高暴露，避免 q80=0 误命中全体
-    if "断供收入暴露" in s:
-        _pos = s["断供收入暴露"][s["断供收入暴露"] > 0]
-        _thr = _pos.quantile(0.8) if len(_pos) else float("inf")
-        expo_hi = s["断供收入暴露"] >= _thr
-    else:
-        expo_hi = pd.Series(False, index=s.index)
+    # 断供暴露多为 0(仅单点供应商>0)，对「有暴露者」取高分位(防 q=0 命中全体)
+    expo_hi = _pos_quantile_flag(s["断供收入暴露"], EXPO_HI_Q) if "断供收入暴露" in s else pd.Series(False, index=s.index)
     risk_hi = s["风险等级"].astype(str).str.contains("高") if "风险等级" in s else pd.Series(False, index=s.index)
     must_pay = sole | expo_hi | risk_hi
     s["关键供应商"] = np.where(must_pay, "是", "否")
@@ -383,8 +392,8 @@ def build_working_capital_release(ar, ap, fin):
 
 
 # ============ 应付政策深化：账期 × 早付折扣 权衡（折扣为参数化假设）============
-def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assumed_discount=0.02,
-                                 discount_days=10, period_months=12):
+def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assumed_discount=ASSUMED_DISCOUNT,
+                                 discount_days=DISCOUNT_DAYS, period_months=12):
     """逐供应商比较「取早付折扣」vs「用满/延长账期」。数据无真实折扣条款，故折扣为参数化假设(默认 2/10 net)。
     这是对 build_ap_policy 延付政策的**条件化细化**：若供应商提供早付折扣且其隐含年化成本>我方资金成本，
     则取折扣早付优于延付；无折扣才回到延付政策。关键供应商受护栏=保关系优先付，不参与纯财务择优。"""
@@ -505,7 +514,7 @@ def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, w
     # 应付政策（能晚付不早付）
     if ap is not None and not ap.empty:
         n_key = int((ap["关键供应商"] == "是").sum())
-        late_key = ap[(ap["关键供应商"] == "是") & (ap["我方付款延迟均值"] > 7)]
+        late_key = ap[(ap["关键供应商"] == "是") & (ap["我方付款延迟均值"] > LATE_PAY_DAYS)]
         ins.append((f"应付「能晚付不早付」：{n_key} 家关键供应商(独家/高断供)应保关系优先付"
                     f"{'，其中 ' + str(len(late_key)) + ' 家当前显著逾期付需纠正' if len(late_key) else ''}；"
                     f"非关键供应商正式争取延长账期可释放现金约 {ap['争取延长释放现金'].sum():,.0f} 元。",
@@ -739,7 +748,7 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=
         ("数据来源", "消费 02–05 结论 CSV + 投料/BOM/库存/图谱 graph_edges（不重复造单域指标）"),
         ("口径", "成本传导经 投料×BOM 折算单位药材成本；备料覆盖率=期末原料库存/月消耗，按类别自身基准判相对异常；供应链暴露限独家药材避免重复计数"),
         ("方法", "传导弹性 log-log 回归；多跳图谱遍历 供应商→药材→成品→客户；What-if 参数化冲击经 BOM/图谱推演敏感度"),
-        ("应收政策口径", "回收健康分=0.4回款率+0.35(1−回款延迟秩)+0.25(1−高账龄秩)；提速释放现金=超期天数×日均销售额(降DSO标准口径)；政策按 风险×回收 两维定"),
+        ("应收政策口径", "回收健康分=0.4回款率+0.35(1−回款延迟秩)+0.25(1−高账龄秩)；提速释放现金=超期天数×日均销售额(降DSO标准口径)；政策按 风险(坏账概率,前瞻违约) × 回收(当前催收效率) 两维定——两轴中等负相关(r≈−0.49,非共线)，约1/3客户两轴分歧，故矩阵确在用两个维度而非重复一个"),
         ("应付政策口径", "实际付款周期=约定账期+我方付款延迟均值；「能晚付不早付」=非关键供应商争取延长账期(释放现金=延长天数×日均应付)，独家/高断供(Top20%)/高风险设护栏=保关系优先付，断供>省息"),
         ("风险调整毛利口径", f"年化毛利(近12月销售额×毛利率)−预期坏账损失(坏账概率×剩余应收)−应收资金占用成本(剩余应收×{CAPITAL_COST_RATE:.0%}年化)=真实经济贡献；销售矩阵评级按毛利率/逾期天数全矩阵中位数二分"),
         ("账期折扣口径", "放弃折扣年化成本=折扣率/(1−折扣率)×365/(账期−折扣期)，>资金成本则取折扣早付；折扣为 2/10 net 参数化假设(数据无真实条款)，关键供应商护栏保关系优先付"),
