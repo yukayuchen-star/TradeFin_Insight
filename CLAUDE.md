@@ -23,7 +23,7 @@
 | 03 采购域 | ✅ | `src.analysis.purchase_analysis` → purchase_*.csv + purchase_report.html |
 | 04 财务域 | ✅ | `src.analysis.finance_analysis` → finance_*.csv + finance_report.html |
 | 05 风险域 | ✅ | `src.analysis.risk_analysis`（坏账主模型=LightGBM强正则浅树, holdout≈0.82/真值≈0.91, 原生TreeSHAP逐客户解释, 逻辑回归/规则兜底） |
-| 06 跨域联动(核心) | ✅ | `src.analysis.cross_domain_analysis`（成本传导/备料/价值×风险+应收回收政策/供应商应付政策(能晚付不早付)/营运资金释放总账/多跳暴露/What-if） |
+| 06 跨域联动(核心) | ✅ | `src.analysis.cross_domain_analysis`（成本传导/备料/价值×风险+应收回收政策+风险调整毛利+客户类型×品类毛利回款矩阵/供应商应付政策(能晚付不早付)+账期×折扣权衡/营运资金释放总账/多跳暴露/What-if） |
 | 07 预测与预警 | ✅ | `src.analysis.forecast_alert`（趋势×季节预测+8类双层预警清单） |
 | 08 报告/BI 规范对齐 | ✅ | 统一模板（执行摘要+KPI信号灯+附录）全模块落地；`src.common.overview` → `reports/index.html` 总览+BI对接 |
 

@@ -25,6 +25,7 @@ from ..common.report import Report
 # 备料覆盖率为「月供给」（库存/月消耗）；仿真稳态精益备货约 0.4 月，故按各类别自身基准的
 # 相对偏离判异常：显著低于常态=缺料风险、显著高于=积压。
 SHORTAGE_REL, OVERSTOCK_REL = 0.70, 2.0
+CAPITAL_COST_RATE = 0.08   # 年化资金成本(中小制造企业融资近似)，用于应收资金占用成本/账期折扣权衡
 
 
 def _num(s):
@@ -167,6 +168,59 @@ def build_ar_policy(cvr, risk_score, sales_profile):
     m["催收优先级"] = np.where(rel_hi & risk_hi & rec_lo, "P1",
                           np.where(rel_hi | (risk_hi & rec_lo), "P2", "P3"))
     return m.sort_values("提速释放现金", ascending=False)
+
+
+# ============ 主题4 深化②：客户风险调整后毛利（账面繁荣 vs 真实贡献）============
+def build_risk_adjusted_margin(cvr, sales_profile, capital_cost_rate=CAPITAL_COST_RATE):
+    """在 cvr 上新增风险调整毛利列（不改行数、不重排序——下游 scenario 取 Top1 依赖原序）。
+    口径周期一致(年化)、避免除零：账面毛利扣除预期坏账损失 + 应收资金占用成本 = 真实经济贡献。"""
+    out = cvr.copy()
+    sp = sales_profile[["客户编号"]].copy()
+    sp["毛利率"] = _num(sales_profile.get("毛利率")).clip(0, 1)
+    out = out.merge(sp, on="客户编号", how="left")
+    out["毛利率"] = out["毛利率"].fillna(0.0)
+    if "近12月销售额" not in out.columns:
+        rev = sales_profile[["客户编号"]].copy()
+        rev["近12月销售额"] = _num(sales_profile.get("近12月销售额"))
+        out = out.merge(rev, on="客户编号", how="left")
+    rev12 = _num(out["近12月销售额"]); ar = _num(out.get("剩余应收")); bad = _num(out.get("坏账概率"))
+    out["年化毛利"] = (rev12 * out["毛利率"]).round(0)
+    out["预期坏账损失"] = (bad * ar).round(0)
+    out["应收资金占用成本"] = (ar * float(capital_cost_rate)).round(0)
+    out["风险调整年贡献"] = (out["年化毛利"] - out["预期坏账损失"] - out["应收资金占用成本"]).round(0)
+    out["风险调整毛利率"] = np.where(rev12 > 0, (out["风险调整年贡献"] / rev12.where(rev12 > 0)).round(4), np.nan)
+    out["毛利侵蚀比例"] = np.where(out["年化毛利"] > 0,
+                                ((out["年化毛利"] - out["风险调整年贡献"]) / out["年化毛利"].where(out["年化毛利"] > 0)).round(4),
+                                np.nan)
+    er = out["毛利侵蚀比例"]
+    out["账面真实性"] = np.select(
+        [(out["年化毛利"] > 0) & (out["风险调整年贡献"] <= 0), er >= 0.3],
+        ["账面高估(警示)", "明显侵蚀"], default="稳健")
+    return out
+
+
+# ============ 主题4 深化③：客户类型 × 功能类别 毛利-回款交叉矩阵（销售政策指引）============
+def build_segment_category_matrix(sale, ar):
+    """逐 (客户类型 × 功能类别) 交叉 销售毛利(sale) × 回款速度(ar)，定四象限销售政策。"""
+    keys = ["客户类型", "功能类别"]
+    g = sale.groupby(keys, dropna=False).agg(
+        销售额=("销售金额", "sum"), 毛利额=("毛利", "sum"), 订单行数=("销售金额", "size")).reset_index()
+    g["毛利率"] = (g["毛利额"] / g["销售额"].where(g["销售额"] > 0, np.nan)).round(4)
+    a = ar.rename(columns={"成品功能类别": "功能类别"}).copy()
+    a["_逾期"] = (a["是否逾期"].astype(str) == "是").astype(int)
+    r = a.groupby(keys, dropna=False).agg(
+        平均逾期天数=("逾期天数", "mean"), 逾期率=("_逾期", "mean"),
+        发票金额合计=("发票金额", "sum"), 已回款合计=("已回款金额", "sum")).reset_index()
+    r["回款率"] = (r["已回款合计"] / r["发票金额合计"].where(r["发票金额合计"] > 0, np.nan)).round(4)
+    m = g.merge(r, on=keys, how="outer")
+    gm_med = m["毛利率"].median(skipna=True); od_med = m["平均逾期天数"].median(skipna=True)
+    hi_gm = (m["毛利率"] >= gm_med); fast = (m["平均逾期天数"] <= od_med)
+    m["综合评级"] = np.select(
+        [m["毛利率"].isna() | m["平均逾期天数"].isna(),
+         hi_gm & fast, hi_gm & ~fast, ~hi_gm & fast],
+        ["数据不足", "黄金(主推)", "提毛利留意回款", "走量/控成本"], default="规避/严控账期")
+    m["现金质量毛利"] = (m["毛利额"] * m["回款率"].fillna(m["回款率"].median(skipna=True))).round(0)
+    return m.sort_values("现金质量毛利", ascending=False, na_position="last").reset_index(drop=True)
 
 
 # ============ 主题5+7：供应链风险传导 → 收入暴露（图谱多跳）============
@@ -326,6 +380,34 @@ def build_working_capital_release(ar, ap, fin):
     return df, total, ccc_days
 
 
+# ============ 应付政策深化：账期 × 早付折扣 权衡（折扣为参数化假设）============
+def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assumed_discount=0.02, discount_days=10):
+    """逐供应商比较「取早付折扣」vs「用满/延长账期」。数据无真实折扣条款，故折扣为参数化假设(默认 2/10 net)，
+    列名/说明显式标注「假设」。关键供应商受护栏=保关系优先付，不参与纯财务择优。"""
+    if ap.empty:
+        return ap
+    df = ap.copy()
+    d = float(assumed_discount)
+    term = _num(df.get("约定付款账期")); 采购额 = _num(df.get("采购额"))
+    eff = (term - discount_days).clip(lower=1).where((term.notna()) & (term > 0))   # 有效付款窗口
+    forgo = (d / (1.0 - d)) if d < 1.0 else np.nan
+    放弃折扣年化成本 = (forgo * 365.0 / eff)
+    财务划算 = 放弃折扣年化成本 > capital_cost_rate
+    建议 = pd.Series(np.where(放弃折扣年化成本.isna(), "账期缺失·无法测算",
+                            np.where(财务划算, "取折扣早付划算(假设2/10)", "弃折扣·用满/延长账期划算")),
+                   index=df.index, dtype=object)
+    key = df.get("关键供应商").astype(str).str.strip().eq("是") if "关键供应商" in df else pd.Series(False, index=df.index)
+    建议 = 建议.mask(key, "保关系优先付(独家/高断供,断供>省息)")
+    out = df[["供应商编号", "供应商名称", "约定付款账期", "采购额", "关键供应商"]].copy()
+    out["假设折扣率"] = d
+    out["资金成本率(参数)"] = float(capital_cost_rate)
+    out["放弃折扣年化成本"] = 放弃折扣年化成本.round(4)
+    out["取折扣早付年化净收益率"] = (放弃折扣年化成本 - capital_cost_rate).round(4)
+    out["取折扣年节省现金(假设)"] = (d * 采购额).round(0)
+    out["建议"] = 建议
+    return out.sort_values("取折扣早付年化净收益率", ascending=False, na_position="last")
+
+
 # ============ What-if 情景模拟 ============
 def scenario_simulation(ct, cvr, expo, fin, sale, prodmaster):
     rows = []
@@ -375,7 +457,8 @@ def scenario_simulation(ct, cvr, expo, fin, sale, prodmaster):
 
 
 # ============ 洞察 ============
-def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, wc_ccc=float("nan")):
+def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, wc_ccc=float("nan"),
+                  segcat=None, tradeoff=None):
     ins = []
     # 成本传导
     nh = ct[ct["含牛黄"]]
@@ -429,6 +512,29 @@ def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, w
                     f"约相当于 CCC 改善 {wc_ccc} 天。",
                     "按渠道排序落地：优先低摩擦项（停早付/优质客户折扣），延长账期项需采购谈判推进（CFO 决策）。",
                     "info"))
+    # 风险调整毛利
+    if "账面真实性" in cvr.columns:
+        worst = cvr.dropna(subset=["毛利侵蚀比例"]).sort_values("毛利侵蚀比例", ascending=False).head(1)
+        n_bad = int((cvr["账面真实性"] != "稳健").sum())
+        msg = (f"风险调整后毛利：扣预期坏账+应收资金占用后，{n_bad} 家客户账面毛利被明显高估"
+               + (f"（最高侵蚀 {worst.iloc[0]['毛利侵蚀比例']:.0%}，{worst.iloc[0]['客户名称']}）" if len(worst) else "") + "。")
+        ins.append((msg, "对侵蚀大客户按真实贡献重排资源：收紧账期/要担保，勿被账面高毛利误导（联动 04/05）。",
+                    "yellow" if n_bad else "info"))
+    # 销售毛利-回款矩阵
+    if segcat is not None and not segcat.empty:
+        gold = segcat[segcat["综合评级"] == "黄金(主推)"]
+        avoid = segcat[segcat["综合评级"] == "规避/严控账期"]
+        ins.append((f"销售政策矩阵：{len(gold)} 个(客户类型×品类)组合属「黄金(高毛利+快回款)」、"
+                    f"{len(avoid)} 个属「规避/严控账期(低毛利+慢回款)」。",
+                    "资源向黄金组合倾斜；规避组合收紧信用期或退出，避免现金被低质量毛利占用（联动 02/05）。",
+                    "info"))
+    # 账期×折扣权衡
+    if tradeoff is not None and not tradeoff.empty:
+        take = int(tradeoff["建议"].str.contains("取折扣").sum())
+        ins.append((f"账期×折扣权衡（假设 2/10 net）：{take} 家非关键供应商放弃折扣的隐含年化成本高于我方资金成本，"
+                    f"提前付款套取折扣比用满账期更划算（对折扣率假设高度敏感，须以真实条款重算）。",
+                    "向这些供应商争取早付折扣并测算真实条款；关键供应商仍保关系优先付（联动 03/04）。",
+                    "info"))
     # 情景
     if not scen.empty:
         s2 = scen[scen["情景"].str.contains("断供")]
@@ -439,10 +545,11 @@ def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, w
 
 
 # ============ 报告 ============
-def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=0, wc_ccc=float("nan")):
+def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=0, wc_ccc=float("nan"),
+                 segcat=None, tradeoff=None):
     rep = Report("跨域联动交叉分析报告", f"达仁堂 · 销售×采购×财务×风险 · 至 {C.T0}")
     nh = ct[ct["含牛黄"]]
-    ins = make_insights(ct, cov, cvr, expo, syn, scen, ap, wc, wc_total, wc_ccc)
+    ins = make_insights(ct, cov, cvr, expo, syn, scen, ap, wc, wc_total, wc_ccc, segcat, tradeoff)
     max_expo = expo['收入暴露占比'].max() if not expo.empty else 0
     rep.kpi_cards([
         {"label": "含牛黄成品数", "value": f"{nh['成品编号'].nunique()}"},
@@ -516,6 +623,42 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=
         rep.table(top_ar, max_rows=12, float_fmt="{:,.2f}")
         rep.close_section()
 
+    # 3c 客户风险调整后毛利（账面繁荣 vs 真实贡献）
+    if "风险调整年贡献" in cvr.columns:
+        n_bad = int((cvr["账面真实性"] != "稳健").sum())
+        rep.section("三·再补、客户风险调整后毛利（账面繁荣 vs 真实贡献）",
+                    f"年化毛利扣除「预期坏账损失(坏账概率×剩余应收)」与「应收资金占用成本(剩余应收×{CAPITAL_COST_RATE:.0%})」"
+                    f"= 真实经济贡献；{n_bad} 家客户账面毛利被明显高估。")
+        top_er = cvr.dropna(subset=["毛利侵蚀比例"]).sort_values("毛利侵蚀比例", ascending=False).head(12)[
+            ["客户名称", "客户类型", "年化毛利", "预期坏账损失", "应收资金占用成本",
+             "风险调整年贡献", "风险调整毛利率", "毛利侵蚀比例", "账面真实性"]]
+        rep.table(top_er, max_rows=12, float_fmt="{:,.2f}")
+        rep.close_section()
+
+    # 3d 客户类型×品类 毛利-回款交叉矩阵（销售政策指引）
+    if segcat is not None and not segcat.empty:
+        rep.section("三·三补、客户类型 × 功能类别 毛利-回款矩阵（销售政策四象限）",
+                    "交叉销售毛利率(02)与回款速度(应收逾期天数)：黄金=高毛利+快回款(主推)，规避=低毛利+慢回款(严控账期)。")
+        try:
+            piv = segcat.pivot_table(index="客户类型", columns="功能类别", values="毛利率", aggfunc="mean")
+            fig, ax = plt.subplots(figsize=(7.5, 3.2))
+            im = ax.imshow(piv.values, cmap="YlGn", aspect="auto")
+            ax.set_xticks(range(len(piv.columns))); ax.set_xticklabels(piv.columns, fontsize=7, rotation=30, ha="right")
+            ax.set_yticks(range(len(piv.index))); ax.set_yticklabels(piv.index, fontsize=7)
+            for i in range(piv.shape[0]):
+                for j in range(piv.shape[1]):
+                    v = piv.values[i, j]
+                    if v == v:
+                        ax.text(j, i, f"{v:.0%}", ha="center", va="center", fontsize=6)
+            fig.colorbar(im, ax=ax, fraction=0.025); ax.set_title("毛利率热力(客户类型×功能类别)", fontsize=8)
+            rep.chart(fig, "底色=毛利率；结合下表评级看回款速度。")
+        except Exception:
+            pass
+        show_sc = segcat.head(14)[["客户类型", "功能类别", "销售额", "毛利率", "平均逾期天数",
+                                   "回款率", "现金质量毛利", "综合评级"]]
+        rep.table(show_sc, max_rows=14, float_fmt="{:,.2f}")
+        rep.close_section()
+
     # 4 供应链风险传导
     rep.section("四、供应链风险传导 → 收入暴露（图谱多跳：供应商→药材→成品→客户）")
     show = expo.head(10)[["起点类型", "起点", "风险等级", "独家药材数", "受影响成品数", "受影响客户数",
@@ -557,6 +700,17 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=
         rep.table(show_ap, max_rows=12, float_fmt="{:,.1f}")
         rep.close_section()
 
+    # 6b2 账期 × 早付折扣 权衡
+    if tradeoff is not None and not tradeoff.empty:
+        take = int(tradeoff["建议"].str.contains("取折扣").sum())
+        rep.section("六·补2、供应商账期 × 早付折扣权衡（折扣为 2/10 net 参数化假设）",
+                    f"比较「取早付折扣」vs「用满/延长账期」：放弃折扣的隐含年化成本 vs 我方资金成本 {CAPITAL_COST_RATE:.0%}。"
+                    f"{take} 家非关键供应商取折扣早付更划算；对折扣率假设高度敏感，须以真实条款重算。")
+        show_td = tradeoff.head(12)[["供应商名称", "约定付款账期", "放弃折扣年化成本",
+                                     "取折扣早付年化净收益率", "取折扣年节省现金(假设)", "关键供应商", "建议"]]
+        rep.table(show_td, max_rows=12, float_fmt="{:,.4f}")
+        rep.close_section()
+
     # 6c 营运资金释放总账（AR 提速 + AP 延付）
     if wc is not None and not wc.empty:
         rep.section("六·再补、营运资金释放总账（CFO 现金释放清单）",
@@ -580,6 +734,8 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=
         ("方法", "传导弹性 log-log 回归；多跳图谱遍历 供应商→药材→成品→客户；What-if 参数化冲击经 BOM/图谱推演敏感度"),
         ("应收政策口径", "回收健康分=0.4回款率+0.35(1−回款延迟秩)+0.25(1−高账龄秩)；提速释放现金=超期天数×日均销售额(降DSO标准口径)；政策按 风险×回收 两维定"),
         ("应付政策口径", "实际付款周期=约定账期+我方付款延迟均值；「能晚付不早付」=非关键供应商争取延长账期(释放现金=延长天数×日均应付)，独家/高断供(Top20%)/高风险设护栏=保关系优先付，断供>省息"),
+        ("风险调整毛利口径", f"年化毛利(近12月销售额×毛利率)−预期坏账损失(坏账概率×剩余应收)−应收资金占用成本(剩余应收×{CAPITAL_COST_RATE:.0%}年化)=真实经济贡献；销售矩阵评级按毛利率/逾期天数全矩阵中位数二分"),
+        ("账期折扣口径", "放弃折扣年化成本=折扣率/(1−折扣率)×365/(账期−折扣期)，>资金成本则取折扣早付；折扣为 2/10 net 参数化假设(数据无真实条款)，关键供应商护栏保关系优先付"),
     ])
     return rep
 
@@ -590,6 +746,7 @@ def main():
     price_index = load_table("中药材价格指数表")
     sale = load_table("销售订单明细表")
     collect = load_table("历史回款记录表")
+    ar = load_table("应收账款明细表")
     inv = load_table("库存月度表")
     matmaster = load_table("中药材主数据表")
     prodmaster = load_table("成品主数据表")
@@ -604,10 +761,13 @@ def main():
     ct = build_cost_transmission(feed, prod_order, price_index, sale)
     cov = build_material_coverage(feed, inv, matmaster)
 
-    print("[2/4] 客户价值×风险(+应收政策) + 供应商应付政策 + 供应链暴露 + CCC协同 ...")
+    print("[2/4] 客户价值×风险(+应收政策/风险调整毛利) + 供应商应付政策(+账期折扣) + 销售毛利-回款矩阵 ...")
     cvr = build_customer_value_risk(sales_profile, risk_score)
-    cvr = build_ar_policy(cvr, risk_score, sales_profile)         # 主题4 深化：叠加应收回收政策
-    ap = build_ap_policy(supplier_eval)                            # 新增主题：供应商应付政策
+    cvr = build_ar_policy(cvr, risk_score, sales_profile)              # 主题4 深化①：应收回收政策
+    cvr = build_risk_adjusted_margin(cvr, sales_profile)              # 主题4 深化②：风险调整后毛利
+    segcat = build_segment_category_matrix(sale, ar)                   # 主题4 深化③：客户类型×品类 毛利-回款矩阵
+    ap = build_ap_policy(supplier_eval)                                # 新增主题：供应商应付政策
+    tradeoff = build_term_discount_tradeoff(ap)                        # 应付深化：账期×折扣权衡(参数化假设)
     expo = build_supply_exposure(edges, sale, matmaster, prodmaster, risk_supplier)
     syn = build_ccc_synergy(sale, collect, risk_score)
     wc, wc_total, wc_ccc = build_working_capital_release(cvr, ap, fin)   # 营运资金释放总账
@@ -619,18 +779,23 @@ def main():
     save_output(cov.round(4), "cross_material_coverage.csv")
     save_output(cvr[["客户编号", "客户名称", "客户类型", "累计毛利", "毛利贡献占比", "坏账概率",
                      "风险等级", "象限", "建议策略", "回收健康分", "平均回款延迟", "回款率",
-                     "剩余应收", "提速释放现金", "应收政策", "催收优先级"]].round(4), "cross_customer_value_risk.csv")
+                     "剩余应收", "提速释放现金", "应收政策", "催收优先级",
+                     "年化毛利", "预期坏账损失", "应收资金占用成本", "风险调整年贡献",
+                     "风险调整毛利率", "毛利侵蚀比例", "账面真实性"]].round(4), "cross_customer_value_risk.csv")
     save_output(expo.round(4), "cross_supply_exposure.csv")
     save_output(scen.round(4), "cross_scenario_sim.csv")
+    save_output(segcat.round(4), "cross_segment_category.csv")
     if not ap.empty:
         save_output(ap[["供应商编号", "供应商名称", "供应商类别", "采购额", "采购额占比", "约定付款账期",
                         "我方付款延迟均值", "实际付款周期", "账期利用率", "是否独家稀缺供应",
                         "断供收入暴露", "关键供应商", "付款时机", "可延付空间", "停早付释放现金",
                         "争取延长释放现金", "应付政策"]].round(4), "cross_ap_policy.csv")
+        save_output(tradeoff.round(4), "cross_term_discount.csv")
     save_output(wc.round(0), "cross_working_capital.csv")
 
     print("[4/4] 生成 HTML 报告 ...")
-    path = build_report(ct, cov, cvr, expo, syn, scen, fin, ap, wc, wc_total, wc_ccc).save("cross_domain_report.html")
+    path = build_report(ct, cov, cvr, expo, syn, scen, fin, ap, wc, wc_total, wc_ccc,
+                        segcat, tradeoff).save("cross_domain_report.html")
 
     # 自检
     nh_prod = ct[ct["含牛黄"]]["成品编号"].nunique()
@@ -644,6 +809,10 @@ def main():
     print(f"  应收: P1催收客户={n_p1}, 提速可释放现金={cvr['提速释放现金'].sum():,.0f}元")
     print(f"  应付: 关键(保关系优先付)供应商={n_key}/{len(ap)}, 争取延长可释放现金={ap['争取延长释放现金'].sum() if not ap.empty else 0:,.0f}元")
     print(f"  营运资金释放总账≈{wc_total:,.0f}元 ≈ CCC 改善 {wc_ccc} 天")
+    n_overstate = int((cvr['账面真实性'] != '稳健').sum()) if '账面真实性' in cvr else 0
+    print(f"  风险调整毛利: 账面高估/明显侵蚀客户={n_overstate}; 销售矩阵黄金组合={int((segcat['综合评级']=='黄金(主推)').sum())}/{len(segcat)}")
+    if not tradeoff.empty:
+        print(f"  账期折扣权衡(假设2/10): 取折扣早付划算={int(tradeoff['建议'].str.contains('取折扣').sum())}家")
     print(f"完成。报告：{path}")
 
 
