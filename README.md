@@ -45,7 +45,7 @@
 | **03 采购域** | `src.analysis.purchase_analysis` | 价格异常（3σ/STL/IForest 三法对照）· 供应商分级 · 单点依赖 · 断供收入暴露 · 需求 STL 异常 |
 | **04 财务域** | `src.analysis.finance_analysis` | 盈利能力 · CCC 三段分解 · 三段存货周转 · 现金流健康 · STL 时序分解（趋势/季节/残差）|
 | **05 风险域** | `src.analysis.risk_analysis` | 坏账概率模型（LightGBM 强正则浅树 + 原生 TreeSHAP）· 评分卡 · 集中度 · 关联传导 · 行动清单 |
-| **06 跨域联动**（核心） | `src.analysis.cross_domain_analysis` | 贵细成本传导→毛利侵蚀 · 备料覆盖 · 客户价值×风险矩阵 · 图谱多跳暴露 · What-if 情景 |
+| **06 跨域联动**（核心） | `src.analysis.cross_domain_analysis` | 贵细成本传导→毛利侵蚀 · 备料覆盖 · 客户价值×风险矩阵（+应收回收政策/现金释放）· 供应商应付政策（能晚付不早付，断供风险护栏）· 营运资金释放总账 · 图谱多跳暴露 · What-if 情景 |
 | **07 预测与预警** | `src.analysis.forecast_alert` | 销售/需求/现金流/CLV 预测（多方法回测择优）· 8 类规则×模型双层预警清单 |
 | **08 报告/BI 规范** | `src.common.overview` | 统一模板（执行摘要+KPI信号灯+附录）+ `reports/index.html` 总览 + BI 四页建议 |
 
