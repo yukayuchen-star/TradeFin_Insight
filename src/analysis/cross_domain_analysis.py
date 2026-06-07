@@ -313,7 +313,7 @@ def build_ccc_synergy(sale, collect, risk_score):
 EXTEND_DAYS = 15   # 对非关键供应商可争取延长账期的谈判上限（天），用于现金释放上限估算
 
 
-def build_ap_policy(supplier_eval):
+def build_ap_policy(supplier_eval, period_months=12):
     """采购×财务×风险交叉：诊断付款时机(早付/逾期付)，评估可延付空间(独家/高断供为护栏)，
     量化「晚付不早付」可释放现金。复用 03 供应商评估结论，不重算。"""
     s = supplier_eval.copy()
@@ -324,7 +324,9 @@ def build_ap_policy(supplier_eval):
             s[c] = _num(s[c]).fillna(0)
     s["实际付款周期"] = (s["约定付款账期"] + s["我方付款延迟均值"]).round(1)
     s["账期利用率"] = (s["实际付款周期"] / s["约定付款账期"].replace(0, np.nan)).round(3)
-    日均应付 = s["采购额"] / 365
+    # 采购额为全期(period_months)累计 → 先年化再 /365，否则日均应付会按倍数高估(36月数据会高估3x)
+    年数 = max(period_months / 12, 1e-9)
+    日均应付 = s["采购额"] / (年数 * 365)
     d = s["我方付款延迟均值"]
     # 付款时机：付款延迟天数 = 实际付款−到期日（>0=逾期付，<0=提前付）
     s["付款时机"] = np.select([d < 0, d > 7], ["提前付(现金机会损失)", "显著逾期付(关系/罚息风险)"],
@@ -354,7 +356,7 @@ def build_ap_policy(supplier_eval):
         ["⚠️纠正逾期·按期付保关系（独家/高断供，断供>省息）",
          "保关系按期付·勿进一步拖延",
          "停止早付·用满约定账期释放现金",
-         "非关键·正式争取延长账期（把拖欠转约定，释放现金且避罚息）"],
+         "非关键·正式争取延长账期（把拖欠转约定，释放现金且避罚息；若对方提供早付折扣见§6·补2权衡）"],
         default="维持")
     return s.sort_values(["关键供应商", "争取延长释放现金"], ascending=[True, False])
 
@@ -381,20 +383,23 @@ def build_working_capital_release(ar, ap, fin):
 
 
 # ============ 应付政策深化：账期 × 早付折扣 权衡（折扣为参数化假设）============
-def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assumed_discount=0.02, discount_days=10):
-    """逐供应商比较「取早付折扣」vs「用满/延长账期」。数据无真实折扣条款，故折扣为参数化假设(默认 2/10 net)，
-    列名/说明显式标注「假设」。关键供应商受护栏=保关系优先付，不参与纯财务择优。"""
+def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assumed_discount=0.02,
+                                 discount_days=10, period_months=12):
+    """逐供应商比较「取早付折扣」vs「用满/延长账期」。数据无真实折扣条款，故折扣为参数化假设(默认 2/10 net)。
+    这是对 build_ap_policy 延付政策的**条件化细化**：若供应商提供早付折扣且其隐含年化成本>我方资金成本，
+    则取折扣早付优于延付；无折扣才回到延付政策。关键供应商受护栏=保关系优先付，不参与纯财务择优。"""
     if ap.empty:
         return ap
     df = ap.copy()
     d = float(assumed_discount)
-    term = _num(df.get("约定付款账期")); 采购额 = _num(df.get("采购额"))
+    年数 = max(period_months / 12, 1e-9)
+    term = _num(df.get("约定付款账期")); 采购额年化 = _num(df.get("采购额")) / 年数   # 采购额为全期累计→年化
     eff = (term - discount_days).clip(lower=1).where((term.notna()) & (term > 0))   # 有效付款窗口
     forgo = (d / (1.0 - d)) if d < 1.0 else np.nan
     放弃折扣年化成本 = (forgo * 365.0 / eff)
     财务划算 = 放弃折扣年化成本 > capital_cost_rate
     建议 = pd.Series(np.where(放弃折扣年化成本.isna(), "账期缺失·无法测算",
-                            np.where(财务划算, "取折扣早付划算(假设2/10)", "弃折扣·用满/延长账期划算")),
+                            np.where(财务划算, "若供应商提供折扣→取折扣早付(优于延付)", "无折扣优势→维持延付政策(用满/延长账期)")),
                    index=df.index, dtype=object)
     key = df.get("关键供应商").astype(str).str.strip().eq("是") if "关键供应商" in df else pd.Series(False, index=df.index)
     建议 = 建议.mask(key, "保关系优先付(独家/高断供,断供>省息)")
@@ -403,7 +408,7 @@ def build_term_discount_tradeoff(ap, capital_cost_rate=CAPITAL_COST_RATE, assume
     out["资金成本率(参数)"] = float(capital_cost_rate)
     out["放弃折扣年化成本"] = 放弃折扣年化成本.round(4)
     out["取折扣早付年化净收益率"] = (放弃折扣年化成本 - capital_cost_rate).round(4)
-    out["取折扣年节省现金(假设)"] = (d * 采购额).round(0)
+    out["取折扣年节省现金(假设)"] = (d * 采购额年化).round(0)
     out["建议"] = 建议
     return out.sort_values("取折扣早付年化净收益率", ascending=False, na_position="last")
 
@@ -531,9 +536,10 @@ def make_insights(ct, cov, cvr, expo, syn, scen, ap=None, wc=None, wc_total=0, w
     # 账期×折扣权衡
     if tradeoff is not None and not tradeoff.empty:
         take = int(tradeoff["建议"].str.contains("取折扣").sum())
-        ins.append((f"账期×折扣权衡（假设 2/10 net）：{take} 家非关键供应商放弃折扣的隐含年化成本高于我方资金成本，"
-                    f"提前付款套取折扣比用满账期更划算（对折扣率假设高度敏感，须以真实条款重算）。",
-                    "向这些供应商争取早付折扣并测算真实条款；关键供应商仍保关系优先付（联动 03/04）。",
+        ins.append((f"账期×折扣权衡（延付政策的条件化细化，假设 2/10 net）：默认无折扣时延付最优；"
+                    f"但 {take} 家非关键供应商若提供早付折扣，其放弃成本远高于我方资金成本，取折扣早付反优于延付。"
+                    f"（对折扣率假设高度敏感，须以真实条款重算）",
+                    "向这些供应商争取早付折扣并以真实条款测算择优；无折扣则维持延付；关键供应商仍保关系优先付（联动 03/04）。",
                     "info"))
     # 情景
     if not scen.empty:
@@ -704,8 +710,9 @@ def build_report(ct, cov, cvr, expo, syn, scen, fin, ap=None, wc=None, wc_total=
     if tradeoff is not None and not tradeoff.empty:
         take = int(tradeoff["建议"].str.contains("取折扣").sum())
         rep.section("六·补2、供应商账期 × 早付折扣权衡（折扣为 2/10 net 参数化假设）",
-                    f"比较「取早付折扣」vs「用满/延长账期」：放弃折扣的隐含年化成本 vs 我方资金成本 {CAPITAL_COST_RATE:.0%}。"
-                    f"{take} 家非关键供应商取折扣早付更划算；对折扣率假设高度敏感，须以真实条款重算。")
+                    f"本节是 §6·补 延付政策的**条件化细化**，二者不矛盾：默认无折扣时延付(用满/延长账期)最优；"
+                    f"但**若供应商提供早付折扣**且其放弃成本(隐含年化) > 我方资金成本 {CAPITAL_COST_RATE:.0%}，则取折扣早付反而更优、应覆盖延付。"
+                    f"当前假设 2/10 net 下 {take} 家非关键供应商属此情形；对折扣率假设高度敏感，须以真实条款重算。")
         show_td = tradeoff.head(12)[["供应商名称", "约定付款账期", "放弃折扣年化成本",
                                      "取折扣早付年化净收益率", "取折扣年节省现金(假设)", "关键供应商", "建议"]]
         rep.table(show_td, max_rows=12, float_fmt="{:,.4f}")
@@ -766,8 +773,9 @@ def main():
     cvr = build_ar_policy(cvr, risk_score, sales_profile)              # 主题4 深化①：应收回收政策
     cvr = build_risk_adjusted_margin(cvr, sales_profile)              # 主题4 深化②：风险调整后毛利
     segcat = build_segment_category_matrix(sale, ar)                   # 主题4 深化③：客户类型×品类 毛利-回款矩阵
-    ap = build_ap_policy(supplier_eval)                                # 新增主题：供应商应付政策
-    tradeoff = build_term_discount_tradeoff(ap)                        # 应付深化：账期×折扣权衡(参数化假设)
+    period_months = int(fin["月份"].nunique()) if (not fin.empty and "月份" in fin) else 12  # 采购额年化口径
+    ap = build_ap_policy(supplier_eval, period_months)                 # 新增主题：供应商应付政策
+    tradeoff = build_term_discount_tradeoff(ap, period_months=period_months)  # 应付深化：账期×折扣权衡(参数化假设)
     expo = build_supply_exposure(edges, sale, matmaster, prodmaster, risk_supplier)
     syn = build_ccc_synergy(sale, collect, risk_score)
     wc, wc_total, wc_ccc = build_working_capital_release(cvr, ap, fin)   # 营运资金释放总账
