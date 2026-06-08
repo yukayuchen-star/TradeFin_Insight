@@ -358,7 +358,7 @@ def build_ap_policy(supplier_eval, period_months=12):
     s["停早付释放现金"] = np.where(~must_pay, (-d).clip(lower=0) * 日均应付, 0).round(0)
     s["争取延长释放现金"] = np.where(~must_pay, EXTEND_DAYS * 日均应付, 0).round(0)
     s["应付政策"] = np.select(
-        [must_pay & (d > 7),
+        [must_pay & (d > LATE_PAY_DAYS),
          must_pay,
          (~must_pay) & (d < 0),
          ~must_pay],
